@@ -12,6 +12,14 @@ Both stacks sequential, single-node, minimal configuration, identical dataset.
   SHA-256 f8f1242db9a8d4aa4c4fe9e13dbab15325add9cfd45b386311dc2cd17b5e00db
 - Fixed timestamps 2026-01-01; attacker IPs from TEST-NET-3 (203.0.113.0/24);
   internal IPs 10.0.0.0/24. No real data.
+- Event-time handling at ingestion (identical for both stacks,
+  `scripts/common.py` `rebase`): offsets inside each scenario are preserved
+  exactly, the gap between scenarios is compressed to 60 seconds (scenario
+  end to next scenario start), and the last event is placed 3 minutes before
+  the run. The compressed span is 27 minutes, entirely in the recent past, so
+  every scenario sits inside the detector/correlation window. Ground truth is
+  unchanged. Each result records the actual re-based event time range and
+  per-scenario windows under `event_time_range`.
 
 ## Scenarios and expected results
 | ID | Scenario | Events | Expected |
