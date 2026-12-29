@@ -20,7 +20,7 @@ jobs:
             echo "insufficient resources, stopping"; exit 1; }
       - name: Generate admin password in-job (masked, env only)
         run: |
-          pw="$(openssl rand -base64 32 | tr -d '/+=' )"
+          pw="$(python3 -c 'import secrets,string; a=string.ascii_letters+string.digits; print(secrets.choice(string.ascii_lowercase)+secrets.choice(string.ascii_uppercase)+secrets.choice(string.digits)+secrets.choice("!@#%*-_")+"".join(secrets.choice(a) for _ in range(28)))')"
           echo "::add-mask::$pw"
           echo "OS_ADMIN_PASSWORD=$pw" >> "$GITHUB_ENV"
       - name: Start OpenSearch 3.10.1 + Dashboards 3.10.0 (digest-pinned)
