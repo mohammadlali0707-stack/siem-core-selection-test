@@ -117,6 +117,10 @@ jobs:
           grep -c 'plugins.content_manager' opensearch.yml
           chmod 644 opensearch.yml
           docker compose cp ./opensearch.yml wazuh.indexer:/usr/share/wazuh-indexer/config/opensearch.yml
+          # The copied-back file keeps the host uid (1001); the indexer
+          # entrypoint refuses to start on a config not owned by root
+          # (run 52566590962: UNSAFE ... owned by uid 1001, crash loop).
+          docker compose exec -T wazuh.indexer chown root:root /usr/share/wazuh-indexer/config/opensearch.yml
           docker compose restart wazuh.indexer wazuh.manager
           healthy=0
           for i in $(seq 1 60); do
