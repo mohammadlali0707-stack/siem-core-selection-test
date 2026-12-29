@@ -48,7 +48,7 @@ def main():
     except Exception as e:
         result["event_time_range"] = {"error": f"not recorded: {e}"}
     result["vulnerability_feed"] = ("disabled via <vulnerability-detection>"
-                                    "<enabled>no</enabled> before first start; "
+                                    "<enabled>no</enabled> after first start, before ingestion; "
                                     "isolated-log-test limitation")
     for _ in range(60):
         try:
@@ -85,6 +85,29 @@ def main():
     for idx in ["wazuh-events-v5-*", "wazuh-findings-v5-*"]:
         s, b = call("POST", f"/{idx}/_search?size=100", {"query": {"match_all": {}}})
         result["steps"][f"search:{idx}"] = {"status": s, "body": b}
+    # Actual indexed auth-event times vs the recorded re-based range, so a
+    # classic-syslog year/date shift is visible instead of assumed away.
+    try:
+        hits = result["steps"]["search:wazuh-events-v5-*"]["body"]["hits"]["hits"]
+        stamps = sorted(
+            (h["_source"].get("event", {}).get("start")
+             or h["_source"].get("@timestamp"))
+            for h in hits
+            if h["_source"].get("event", {}).get("action")
+            in ("authentication-failure", "authentication-success", "user-login"))
+        result["steps"]["indexed_auth_event_times"] = {
+            "count": len(stamps),
+            "first": stamps[0] if stamps else None,
+            "last": stamps[-1] if stamps else None,
+            "recorded_event_time_range": result.get("event_time_range")}
+    except Exception as e:
+        result["steps"]["indexed_auth_event_times"] = {"error": str(e)}
+    try:
+        result["steps"]["custom_rule_import_before_ingestion"] = json.load(
+            open("results/wazuh-rule-import.json"))
+    except Exception as e:
+        result["steps"]["custom_rule_import_before_ingestion"] = {
+            "error": f"not recorded: {e}"}
     # alert output proof: findings API above + local webhook receiver window
     srv, received = webhook_receiver()
     time.sleep(30)
@@ -101,28 +124,64 @@ def main():
         {"status": s, "total": _hits, "raw_content_published": False}, indent=2))
     result["steps"]["export_rules_status"] = s
     # custom Sigma rule import via Content Manager (draft space)
-    rule_yaml = ("title: SIEM Core Test SSH Failure\n"
+    rule_yaml = ("metadata:\n    title: SIEM Core Test SSH Failure\n"
+                 "    author: SIEM core-selection test\n"
+                 "    description: Synthetic SSH authentication failure\n"
                  "id: 11111111-2222-4333-8444-555555555555\n"
-                 "status: test\nlogsource:\n    product: linux\n"
-                 "detection:\n    selection:\n        event.action: ssh-failure\n"
-                 "    condition: selection\nlevel: medium\n")
+                 "status: experimental\nlevel: medium\nenabled: true\n"
+                 "tags:\n    - attack.credential_access\n"
+                 "logsource:\n    product: system-auth\n"
+                 "    category: authentication\n    service: sshd\n"
+                 "detection:\n    selection:\n"
+                 "        event.action: authentication-failure\n"
+                 "    condition: selection\nfalsepositives:\n    - Unknown\n")
     open("results/export/wazuh-custom-rule.yml", "w").write(rule_yaml)
     # endpoint per Wazuh Indexer Content Manager API docs (5.0):
     # POST /_plugins/_content_manager/rules, JSON envelope with
     # integration + resource; user content lands in draft space.
-    s_int, b_int = call("POST", "/wazuh-threatintel-integrations/_search?size=1",
+    # Wazuh 5.0 rules require metadata and logsource.product equal to the
+    # integration title; the same rule was already imported before
+    # ingestion in the workflow, this is the reimport proof.
+    def _find_title(obj):
+        if isinstance(obj, dict):
+            if isinstance(obj.get("title"), str):
+                return obj["title"]
+            for v in obj.values():
+                r = _find_title(v)
+                if r:
+                    return r
+        if isinstance(obj, list):
+            for v in obj:
+                r = _find_title(v)
+                if r:
+                    return r
+        return None
+    s_int, b_int = call("POST", "/wazuh-threatintel-integrations/_search?size=100",
                         {"query": {"match_all": {}}})
     hits = b_int.get("hits", {}).get("hits", []) if isinstance(b_int, dict) else []
-    integration_id = hits[0].get("_id") if hits else None
-    result["steps"]["integration_lookup"] = {"status": s_int, "id": integration_id}
+    integration_id, integration_title = None, None
+    for h in hits:
+        title = _find_title(h.get("_source", {}))
+        if title and "system-auth" in title:
+            integration_id, integration_title = h.get("_id"), title
+            break
+    result["steps"]["integration_lookup"] = {
+        "status": s_int, "id": integration_id, "title": integration_title}
     s, b = call("POST", "/_plugins/_content_manager/rules",
                 {"integration": integration_id,
-                 "resource": {"title": "SIEM Core Test SSH Failure",
+                 "resource": {"metadata": {"title": "SIEM Core Test SSH Failure",
+                                           "author": "SIEM core-selection test",
+                                           "description": "Synthetic SSH authentication failure"},
                               "id": "11111111-2222-4333-8444-555555555555",
-                              "status": "test", "level": "medium",
-                              "logsource": {"product": "linux"},
-                              "detection": {"selection": {"event.action": "ssh-failure"},
-                                            "condition": "selection"}}})
+                              "status": "experimental", "level": "medium",
+                              "enabled": True,
+                              "tags": ["attack.credential_access"],
+                              "logsource": {"product": integration_title or "system-auth",
+                                            "category": "authentication",
+                                            "service": "sshd"},
+                              "detection": {"selection": {"event.action": "authentication-failure"},
+                                            "condition": "selection"},
+                              "falsepositives": ["Unknown"]}})
     result["steps"]["custom_rule_import"] = {"status": s, "body": b}
     # webhook destination + alerting monitor on findings
     srv2, received2 = webhook_receiver(port=18081)
