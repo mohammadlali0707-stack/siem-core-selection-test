@@ -275,7 +275,7 @@ jobs:
           rule = {"metadata": {"title": "SIEM Core Test SSH Failure",
                                "author": "SIEM core-selection test",
                                "description": "Synthetic SSH authentication failure"},
-                  "id": rule_id,
+                  "id": rule_id, "sigma_id": rule_id,
                   "status": "experimental", "level": "medium", "enabled": True,
                   "tags": ["attack.credential_access"],
                   "logsource": {"product": "siem-core-test",
@@ -294,8 +294,19 @@ jobs:
           for src in ("draft", "test"):
               if not ok:
                   break
+              # Promotion contract: preview first, then POST the source
+              # space with the previewed changes object.
+              sp, bp = call("GET", f"/_plugins/_content_manager/promote?space={src}")
+              changes = bp.get("changes", bp) if isinstance(bp, dict) else {}
+              steps[f"promote_preview_{src}"] = {"status": sp,
+                  "body": {"change_keys": sorted(changes.keys())
+                           if isinstance(changes, dict) else type(changes).__name__}}
+              print(f"promote preview {src}", sp)
+              if sp not in (200, 201):
+                  ok = record(f"promote_{src}", sp, bp)
+                  break
               s, b = call("POST", "/_plugins/_content_manager/promote",
-                          {"space": src})
+                          {"space": src, "changes": changes})
               ok = record(f"promote_{src}", s, b)
           if ok:
               import time; time.sleep(120)
