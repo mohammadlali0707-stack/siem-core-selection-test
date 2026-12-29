@@ -47,6 +47,32 @@ def call(method, path, body=None, ndjson=False, raw=False, auth=True):
         text = e.read().decode(errors="replace")[:2000]
         return e.code, text if raw else {"error": text}
 
+def default_password_test():
+    """Try vendor-default credential pairs; record status only, no values."""
+    out = {}
+    for user in ["admin", "kibanaserver"]:
+        cred = base64.b64encode(f"{user}:{user}".encode()).decode()
+        req = urllib.request.Request(BASE + "/", headers={"Authorization": "Basic " + cred})
+        try:
+            with urllib.request.urlopen(req, context=CTX, timeout=30) as r:
+                out[user] = r.status
+        except urllib.error.HTTPError as e:
+            out[user] = e.code
+    return out
+
+def dashboards_call(method, path, body=None, raw=False):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request("http://127.0.0.1:5601" + path, data=data,
+        method=method, headers={"Authorization": AUTH, "osd-xsrf": "true",
+                                "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            text = r.read().decode(errors="replace")
+            return r.status, text if raw else json.loads(text or "{}")
+    except urllib.error.HTTPError as e:
+        text = e.read().decode(errors="replace")[:2000]
+        return e.code, text if raw else {"error": text}
+
 def bulk(events):
     lines = []
     for e in events:
@@ -82,6 +108,7 @@ def main():
     # base security: ports/TLS + unauthenticated request must be rejected
     result["steps"]["base_security"] = base_security_probe([9200, 5601])
     result["steps"]["unauthenticated_status"] = call("GET", "/", auth=False)[0]
+    result["steps"]["default_password_status"] = default_password_test()
     s, _ = call("PUT", "/siem-auth-logs", {"mappings": {"properties": {
         "@timestamp": {"type": "date"}, "user": {"type": "keyword"},
         "src_ip": {"type": "ip"}, "auth_result": {"type": "keyword"},
@@ -91,17 +118,6 @@ def main():
     events, shift = rebase(events)
     result["dataset_sha256"] = digest
     result["timestamp_shift"] = shift
-    # restart mid-ingestion: first half, restart container, second half
-    half = len(events) // 2
-    t_ing = time.time()
-    result["steps"]["ingest_first_half"] = bulk(events[:half])[0]
-    subprocess.run(["docker", "restart", "siem-opensearch"], timeout=180)
-    result["steps"]["restart_health"] = wait_health()[0]
-    result["steps"]["ingest_second_half"] = bulk(events[half:])[0]
-    result["steps"]["ingest_seconds"] = round(time.time() - t_ing, 2)
-    count = call("GET", "/siem-auth-logs/_count")[1].get("count")
-    result["steps"]["searchable_count"] = count
-    result["steps"]["lost_or_duplicate"] = (count - len(events)) if count is not None else None
     # custom Sigma rule + field mappings + detector with real trigger
     s, b = call("POST", "/_plugins/_security_analytics/rules?category=linux",
                 SIGMA_RULE, raw=True)
@@ -113,6 +129,20 @@ def main():
             "user": {"type": "alias", "path": "user"},
             "src_ip": {"type": "alias", "path": "src_ip"}}}})
     result["steps"]["field_mappings"] = {"status": s, "body": b}
+    # mapping proof for the Sigma rule field auth_result
+    result["steps"]["mappings_view"] = call(
+        "GET", "/_plugins/_security_analytics/mappings/view",
+        {"index_name": "siem-auth-logs", "rule_topic": "linux"})[1]
+    result["steps"]["mappings_get"] = call(
+        "GET", "/_plugins/_security_analytics/mappings?index_name=siem-auth-logs")[1]
+    # notification webhook channel -> local receiver (host gateway)
+    srv, received = webhook_receiver()
+    s, b = call("POST", "/_plugins/_notifications/configs", {
+        "config_id": "siem-core-test-webhook",
+        "config": {"name": "siem-core-test-webhook", "description": "local receiver",
+                   "config_type": "webhook", "is_enabled": True,
+                   "webhook": {"url": "http://host.docker.internal:18080/alert"}}})
+    result["steps"]["webhook_channel"] = {"status": s, "body": b}
     s, b = call("POST", "/_plugins/_security_analytics/detectors", {
         "enabled": True, "name": "siem-core-test-detector", "detector_type": "linux",
         "inputs": {"detector_input": [{
@@ -120,11 +150,30 @@ def main():
             "custom_rules": [{"id": RULE_ID}]}]},
         "triggers": [{"id": str(uuid.uuid4()), "name": "ssh-failure-trigger",
                       "severity": "2", "ids": [RULE_ID],
-                      "sev_levels": ["medium", "high", "critical"], "tags": []}]})
+                      "sev_levels": ["medium", "high", "critical"], "tags": [],
+                      "actions": [{"id": str(uuid.uuid4()),
+                                   "name": "webhook-action",
+                                   "destination_id": "siem-core-test-webhook",
+                                   "subject_template": {"source": "SIEM test alert",
+                                                        "lang": "mustache"},
+                                   "message_template": {"source": "detector {{ctx.monitor.name}} triggered",
+                                                        "lang": "mustache"},
+                                   "throttle_enabled": False}]}]})
     result["steps"]["create_detector"] = {"status": s, "body": b}
     detector_id = b.get("_id") if isinstance(b, dict) else None
-    # alert output: local webhook receiver + findings/alerts APIs
-    srv, received = webhook_receiver()
+    # ingestion AFTER detector exists, so its window covers the data;
+    # restart mid-ingestion with lost/duplicate counting
+    # restart mid-ingestion: first half, restart container, second half
+    half = len(events) // 2
+    t_ing = time.time()
+    result["steps"]["ingest_first_half"] = bulk(events[:half])[0]
+    subprocess.run(["docker", "restart", "siem-opensearch"], timeout=180)
+    result["steps"]["restart_health"] = wait_health()[0]
+    result["steps"]["ingest_second_half"] = bulk(events[half:])[0]
+    result["steps"]["ingest_seconds"] = round(time.time() - t_ing, 2)
+    count = call("GET", "/siem-auth-logs/_count")[1].get("count")
+    result["steps"]["searchable_count"] = count
+    result["steps"]["lost_or_duplicate"] = (count - len(events)) if count is not None else None
     time.sleep(120)
     result["steps"]["findings"] = call(
         "GET", "/_plugins/_security_analytics/findings/_search?size=100")[1]
@@ -143,6 +192,23 @@ def main():
     s, b = call("POST", "/_plugins/_security_analytics/rules?category=linux",
                 open("results/export/opensearch-rule.yml").read(), raw=True)
     result["steps"]["reimport_rule_status"] = s
+    # dashboard saved-objects export/import round-trip
+    dashboards_call("POST", "/api/saved_objects/index-pattern/siem-auth",
+                    {"attributes": {"title": "siem-auth-logs", "timeFieldName": "@timestamp"}})
+    dashboards_call("POST", "/api/saved_objects/dashboard/siem-core-test",
+                    {"attributes": {"title": "SIEM core test", "panelsJSON": "[]"}})
+    s, ndjson = dashboards_call("POST", "/api/saved_objects/_export",
+        {"objects": [{"type": "dashboard", "id": "siem-core-test"}],
+         "includeReferencesDeep": True}, raw=True)
+    open("results/export/opensearch-dashboard.ndjson", "w").write(ndjson)
+    result["steps"]["dashboard_export_status"] = s
+    import subprocess as _sp
+    imp = _sp.run(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
+                   "-H", "osd-xsrf: true", "-H", f"Authorization: {AUTH}",
+                   "-F", "file=@results/export/opensearch-dashboard.ndjson",
+                   "http://127.0.0.1:5601/api/saved_objects/_import?overwrite=true"],
+                  capture_output=True, text=True, timeout=60)
+    result["steps"]["dashboard_import_status"] = imp.stdout.strip()
     result["ground_truth"] = GROUND_TRUTH
     result["resources_after"] = resources()
     result["total_seconds"] = round(time.time() - t0, 1)
