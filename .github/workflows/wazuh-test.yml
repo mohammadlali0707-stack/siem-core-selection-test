@@ -321,7 +321,9 @@ jobs:
               # Discover a concrete existing events index at runtime.
               si, bi = call("GET", "/_cat/indices/wazuh-events-v5-*?format=json")
               names = [x.get("index", "") for x in bi] if isinstance(bi, list) else []
-              concrete = next((n for n in names if "access" in n), None) or                   (names[0] if names else "wazuh-events-v5-access-management")
+              # system-auth maps to category system-activity; prefer
+              # that index so zero findings are meaningful.
+              concrete = next((n for n in names if "system-activity" in n), None) or next((n for n in names if "access" in n), None) or (names[0] if names else "wazuh-events-v5-system-activity")
               steps["detector_index"] = {"status": si, "body": concrete,
                                           "candidates": names}
               print("detector concrete index", concrete)
