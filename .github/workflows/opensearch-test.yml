@@ -2,47 +2,46 @@ name: opensearch-test
 on:
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
 concurrency: siem-test
 jobs:
   opensearch:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - name: Record runner resources before install
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Resource gate (stack-lock minimums vs actual runner)
         run: |
           nproc; free -h; df -h /; docker --version; sysctl vm.max_map_count
+          cpu=$(nproc); ram_gb=$(free -g | awk '/^Mem:/{print $2}')
           free_gb=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
-          echo "free disk GB: $free_gb"
-          if [ "$free_gb" -lt 10 ]; then echo "insufficient disk, stopping"; exit 1; fi
-      - name: Start OpenSearch 3.10.1 + Dashboards 3.10.0 (single node)
-        env:
-          OS_ADMIN_PASSWORD: ${{ secrets.OS_ADMIN_PASSWORD }}
+          echo "cpu=$cpu ram_gb=$ram_gb free_disk_gb=$free_gb"
+          [ "$cpu" -ge 4 ] && [ "$ram_gb" -ge 8 ] && [ "$free_gb" -ge 20 ] || {
+            echo "insufficient resources, stopping"; exit 1; }
+      - name: Generate admin password in-job (masked, env only)
         run: |
-          if [ -z "$OS_ADMIN_PASSWORD" ]; then
-            echo "OS_ADMIN_PASSWORD=$(openssl rand -base64 24 | tr -d '/+=' )Aa1!" >> "$GITHUB_ENV"
-          else
-            echo "OS_ADMIN_PASSWORD=$OS_ADMIN_PASSWORD" >> "$GITHUB_ENV"
-          fi
+          pw="$(openssl rand -base64 32 | tr -d '/+=' )"
+          echo "::add-mask::$pw"
+          echo "OS_ADMIN_PASSWORD=$pw" >> "$GITHUB_ENV"
+      - name: Start OpenSearch 3.10.1 + Dashboards 3.10.0 (digest-pinned)
+        run: |
           sudo sysctl -w vm.max_map_count=262144
           docker compose -f opensearch/docker-compose.yml up -d
-      - name: Run test (ingest synthetic data, detector, findings)
+      - name: Run test
         run: python3 scripts/opensearch_test.py
-      - name: Resource usage and logs tail
+      - name: Resource usage
         if: always()
         run: |
           docker stats --no-stream || true
           docker compose -f opensearch/docker-compose.yml ps
           df -h /
-      - name: Commit result to repo
+      - name: Upload result artifact
         if: always()
-        run: |
-          git config user.name "siem-test"
-          git config user.email "siem-test@users.noreply.github.com"
-          git add results/opensearch.json || true
-          git diff --cached --quiet || git commit -m "OpenSearch test result (run $GITHUB_RUN_ID)"
-          git push || true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: opensearch-result
+          path: results/
+          if-no-files-found: warn
       - name: Teardown
         if: always()
         run: docker compose -f opensearch/docker-compose.yml down -v
