@@ -94,7 +94,11 @@ def main():
     os.makedirs("results/export", exist_ok=True)
     s, b = call("POST", "/wazuh-threatintel-rules/_search?size=5",
                 {"query": {"match_all": {}}})
-    open("results/export/wazuh-rules-sample.json", "w").write(json.dumps(b, indent=2))
+    # CTI content license for republication is unsettled: record count and
+    # status only, never the raw sample, in artifact or public repo.
+    _hits = b.get("hits", {}).get("total", {}) if isinstance(b, dict) else {}
+    open("results/export/wazuh-rules-sample.json", "w").write(json.dumps(
+        {"status": s, "total": _hits, "raw_content_published": False}, indent=2))
     result["steps"]["export_rules_status"] = s
     # custom Sigma rule import via Content Manager (draft space)
     rule_yaml = ("title: SIEM Core Test SSH Failure\n"
