@@ -104,17 +104,29 @@ jobs:
           cd /tmp/wazuh-docker/single-node
           token="$(docker compose exec -T wazuh.manager /var/wazuh-manager/bin/wazuh-manager-authd --create-enrollment-token --address "$WAZUH_HOST_IP" --max-uses 1 --ttl 1h | head -1)"
           echo "::add-mask::$token"
-          # re-base syslog timestamps to now, preserving offsets
-          python3 - "$GITHUB_WORKSPACE/data/synthetic-auth-logs.syslog" /tmp/auth-full.log <<'PY'
-          import datetime, re, sys
-          lines = open(sys.argv[1]).read().splitlines()
-          fmt = "%b %d %H:%M:%S"
-          year = 2026
-          times = [datetime.datetime.strptime(l[:15], fmt).replace(year=year) for l in lines]
-          shift = datetime.datetime.now() - datetime.timedelta(minutes=5) - min(times)
-          out = [(t + shift).strftime(fmt) + l[15:] for t, l in zip(times, lines)]
-          open(sys.argv[2], "w").write("\n".join(out) + "\n")
-          print("re-based", len(out), "syslog lines; shift", shift)
+          # compress inter-scenario gaps + re-base, same method as
+          # OpenSearch (scripts/common.py rebase): intra-scenario offsets
+          # exact, 60s between scenarios, last event 3 minutes before run.
+          python3 - "$GITHUB_WORKSPACE" /tmp/auth-full.log <<'PY'
+          import json, os, sys
+          ws, out_path = sys.argv[1], sys.argv[2]
+          sys.path.insert(0, os.path.join(ws, "scripts"))
+          from common import load_events, rebase
+          events, _ = load_events(os.path.join(ws, "data/synthetic-auth-logs.ndjson"))
+          lines = open(os.path.join(ws, "data/synthetic-auth-logs.syslog")).read().splitlines()
+          assert len(lines) == len(events), (len(lines), len(events))
+          rebased, info = rebase(events)
+          out = []
+          for line, orig, new in zip(lines, events, rebased):
+              assert line.startswith(orig["timestamp"] + " "), line
+              out.append(new["timestamp"] + line[len(orig["timestamp"]):])
+          open(out_path, "w").write("\n".join(out) + "\n")
+          os.makedirs(os.path.join(ws, "results"), exist_ok=True)
+          with open(os.path.join(ws, "results", "wazuh-event-times.json"), "w") as f:
+              json.dump(info, f, indent=2)
+          print("compressed+re-based", len(out), "syslog lines;",
+                info["rebased_first_event"], "to", info["rebased_last_event"],
+                "span", info["rebased_span_seconds"], "s")
           PY
           : > /tmp/auth.log
           docker run -d --name siem-agent --network host \
