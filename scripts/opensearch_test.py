@@ -145,6 +145,7 @@ def main():
     result["steps"]["webhook_channel"] = {"status": s, "body": b}
     s, b = call("POST", "/_plugins/_security_analytics/detectors", {
         "enabled": True, "name": "siem-core-test-detector", "detector_type": "linux",
+        "schedule": {"period": {"interval": 1, "unit": "MINUTES"}},
         "inputs": {"detector_input": [{
             "description": "synthetic auth logs", "indices": ["siem-auth-logs"],
             "custom_rules": [{"id": RULE_ID}]}]},
@@ -160,6 +161,9 @@ def main():
                                                         "lang": "mustache"},
                                    "throttle_enabled": False}]}]})
     result["steps"]["create_detector"] = {"status": s, "body": b}
+    result["steps"]["detector_window"] = {
+        "schedule": "1 minute period", "data_rebased_to": "5 minutes before run",
+        "note": "detector created before ingestion; findings queried after 120s"}
     detector_id = b.get("_id") if isinstance(b, dict) else None
     # ingestion AFTER detector exists, so its window covers the data;
     # restart mid-ingestion with lost/duplicate counting
@@ -180,6 +184,10 @@ def main():
     if detector_id:
         result["steps"]["alerts"] = call(
             "GET", f"/_plugins/_security_analytics/alerts?detectorId={detector_id}")[1]
+    result["steps"]["webhook_test_send"] = call(
+        "POST", "/_plugins/_notifications/feature/test/siem-core-test-webhook",
+        {"message": "SIEM core test webhook proof"})[0]
+    time.sleep(5)
     result["steps"]["webhook_received_count"] = len(received)
     srv.shutdown()
     # export/import: rule YAML and detector JSON round-trip as code
