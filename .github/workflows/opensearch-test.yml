@@ -1,0 +1,48 @@
+name: opensearch-test
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: siem-test
+jobs:
+  opensearch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Record runner resources before install
+        run: |
+          nproc; free -h; df -h /; docker --version; sysctl vm.max_map_count
+          free_gb=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+          echo "free disk GB: $free_gb"
+          if [ "$free_gb" -lt 10 ]; then echo "insufficient disk, stopping"; exit 1; fi
+      - name: Start OpenSearch 3.10.1 + Dashboards 3.10.0 (single node)
+        env:
+          OS_ADMIN_PASSWORD: ${{ secrets.OS_ADMIN_PASSWORD }}
+        run: |
+          if [ -z "$OS_ADMIN_PASSWORD" ]; then
+            echo "OS_ADMIN_PASSWORD=$(openssl rand -base64 24 | tr -d '/+=' )Aa1!" >> "$GITHUB_ENV"
+          else
+            echo "OS_ADMIN_PASSWORD=$OS_ADMIN_PASSWORD" >> "$GITHUB_ENV"
+          fi
+          sudo sysctl -w vm.max_map_count=262144
+          docker compose -f opensearch/docker-compose.yml up -d
+      - name: Run test (ingest synthetic data, detector, findings)
+        run: python3 scripts/opensearch_test.py
+      - name: Resource usage and logs tail
+        if: always()
+        run: |
+          docker stats --no-stream || true
+          docker compose -f opensearch/docker-compose.yml ps
+          df -h /
+      - name: Commit result to repo
+        if: always()
+        run: |
+          git config user.name "siem-test"
+          git config user.email "siem-test@users.noreply.github.com"
+          git add results/opensearch.json || true
+          git diff --cached --quiet || git commit -m "OpenSearch test result (run $GITHUB_RUN_ID)"
+          git push || true
+      - name: Teardown
+        if: always()
+        run: docker compose -f opensearch/docker-compose.yml down -v
