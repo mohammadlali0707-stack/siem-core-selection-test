@@ -115,9 +115,9 @@ def main():
         "service": {"type": "keyword"}, "message": {"type": "text"}}}})
     result["steps"]["create_index"] = {"status": s}
     events, digest = load_events()
-    events, shift = rebase(events)
+    events, rebase_info = rebase(events)
     result["dataset_sha256"] = digest
-    result["timestamp_shift"] = shift
+    result["event_time_range"] = rebase_info
     # custom Sigma rule + field mappings + detector with real trigger
     s, b = call("POST", "/_plugins/_security_analytics/rules?category=linux",
                 SIGMA_RULE, raw=True)
@@ -162,7 +162,7 @@ def main():
                                    "throttle_enabled": False}]}]})
     result["steps"]["create_detector"] = {"status": s, "body": b}
     result["steps"]["detector_window"] = {
-        "schedule": "1 minute period", "data_rebased_to": "5 minutes before run",
+        "schedule": "1 minute period", "data_rebased_to": "compressed scenario gaps; last event 3 minutes before run (see event_time_range)",
         "note": "detector created before ingestion; findings queried after 120s"}
     detector_id = b.get("_id") if isinstance(b, dict) else None
     # ingestion AFTER detector exists, so its window covers the data;
