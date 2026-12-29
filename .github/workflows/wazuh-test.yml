@@ -213,7 +213,16 @@ jobs:
                       {"resource": {"title": "siem-core-test",
                                     "category": "access-management",
                                     "author": "SIEM core-selection test",
-                                    "enabled": True}})
+                                    "enabled": True,
+                                    "metadata": {
+                                        "title": "siem-core-test",
+                                        "author": "SIEM core-selection test",
+                                        "description": "Synthetic auth test integration",
+                                        "date": "2026-12-29T00:00:00Z",
+                                        "modified": "2026-12-29T00:00:00Z",
+                                        "documentation": "",
+                                        "references": [],
+                                        "supports": []}}})
           ok = record("create_integration_draft", s, b)
           def find_id(obj):
               if isinstance(obj, dict):
