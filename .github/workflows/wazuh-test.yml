@@ -207,9 +207,13 @@ jobs:
               steps[name] = {"status": s, "body": b}
               print(name, s, json.dumps(b)[:500])
               return s in (200, 201)
+          # The Content Manager API expects the payload wrapped in a
+          # resource field (run 52583204330: 400 Missing [resource] field).
           s, b = call("POST", "/_plugins/_content_manager/integrations",
-                      {"title": "siem-core-test", "category": "access-management",
-                       "author": "SIEM core-selection test", "enabled": True})
+                      {"resource": {"title": "siem-core-test",
+                                    "category": "access-management",
+                                    "author": "SIEM core-selection test",
+                                    "enabled": True}})
           ok = record("create_integration_draft", s, b)
           def find_id(obj):
               if isinstance(obj, dict):
