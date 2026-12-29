@@ -20,17 +20,23 @@ jobs:
             echo "insufficient resources, stopping"; exit 1; }
       - name: Fetch official Wazuh Docker v5.0.0 and pin image digests
         run: |
-          git clone --depth 1 -b v5.0.0 https://github.com/wazuh/wazuh-docker.git /tmp/wazuh-docker
+          git clone https://github.com/wazuh/wazuh-docker.git /tmp/wazuh-docker
+          git -C /tmp/wazuh-docker checkout c52c319e18519f680576519608d8de30558aaf7b
+          test "$(git -C /tmp/wazuh-docker rev-parse HEAD)" = "c52c319e18519f680576519608d8de30558aaf7b"
           cd /tmp/wazuh-docker/single-node
           sed -i 's|image: wazuh/wazuh-manager:5.0.0|image: wazuh/wazuh-manager:5.0.0@sha256:ae653083a01e0cd7c442e21e903e1f55184a331ef9269ecbbafee8866ad4c171|' docker-compose.yml
           sed -i 's|image: wazuh/wazuh-indexer:5.0.0|image: wazuh/wazuh-indexer:5.0.0@sha256:1be5e14fe24ad87935f8f7fd1b8a801ccb3829dac61ad7d2299ca508fd34d61e|' docker-compose.yml
           sed -i 's|image: wazuh/wazuh-dashboard:5.0.0|image: wazuh/wazuh-dashboard:5.0.0@sha256:8cada682eeda00c522f2926ee7e4a944db0a8e145c72d4021f251da09fea2db1|' docker-compose.yml
+          for d in ae653083a01e0cd7c442e21e903e1f55184a331ef9269ecbbafee8866ad4c171 1be5e14fe24ad87935f8f7fd1b8a801ccb3829dac61ad7d2299ca508fd34d61e 8cada682eeda00c522f2926ee7e4a944db0a8e145c72d4021f251da09fea2db1; do
+            grep -q "@sha256:$d" docker-compose.yml || { echo "digest pin failed: $d"; exit 1; }
+          done
           grep 'image:' docker-compose.yml
       - name: Certificates and credentials per Wazuh 5.0 docs (failures not hidden)
         run: |
           cp "$GITHUB_WORKSPACE/wazuh/config.yml" /tmp/wazuh-docker/single-node/config.yml
           cd /tmp/wazuh-docker/single-node
           curl -fsS -o wazuh-certs-tool.sh https://packages.wazuh.com/production/5.x/installation-assistant/wazuh-certs-tool-5.0.0.sh
+          echo "087ad70b9a5e5801c9958e525f1a6b2b44b1f4d8b24ef291c4dc37426612de8a  wazuh-certs-tool.sh" | sha256sum -c -
           host_ip="$(hostname -I | awk '{print $1}')"
           echo "agent SAN host ip recorded"
           sudo bash ../tools/utils/deployment/certificates-conf.sh --cert --copy --priv --agent-san "$host_ip"
@@ -62,25 +68,41 @@ jobs:
           assert "<enabled>no</enabled>" in open(p).read()
           print("vulnerability detection disabled in manager config")
           PY
+      - name: Disable Content Manager external CTI sync in indexer config
+        run: |
+          cd /tmp/wazuh-docker/single-node
+          cfg=$(find config -name 'opensearch.yml' | head -1)
+          echo "indexer config: $cfg"
+          cat >> "$cfg" <<'YML'
+          plugins.content_manager.catalog.update_on_start: false
+          plugins.content_manager.catalog.update_on_schedule: false
+          plugins.content_manager.catalog.update_on_demand: false
+          plugins.content_manager.telemetry.enabled: false
+          YML
+          grep -c 'plugins.content_manager' "$cfg"
       - name: Start Wazuh 5.0.0 single-node
         run: |
           sudo sysctl -w vm.max_map_count=262144
           cd /tmp/wazuh-docker/single-node
           # test-only: indexer API on localhost for evidence queries
-          printf 'services:\n  wazuh.indexer:\n    ports:\n      - "127.0.0.1:9200:9200"\n' > override.yml
+          printf 'services:\n  wazuh.indexer:\n    ports:\n      - "127.0.0.1:9200:9200"\n    extra_hosts:\n      - "host.docker.internal:host-gateway"\n' > override.yml
           docker compose -f docker-compose.yml -f override.yml up -d
+          healthy=0
           for i in $(seq 1 60); do
             docker compose ps
-            if docker compose ps | grep -c '(healthy)' | grep -q '^3$'; then break; fi
+            if [ "$(docker compose ps | grep -c '(healthy)')" = "3" ]; then healthy=1; break; fi
             sleep 10
           done
+          [ "$healthy" = "1" ] || { echo "stack not healthy after 10 minutes"; docker compose logs --tail 100; exit 1; }
+          # load packaged content snapshots offline (external CTI sync is off)
+          curl -sk -u "admin:$WAZUH_INDEXER_ADMIN_PASSWORD" -X POST "https://127.0.0.1:9200/_plugins/_content_manager/update?offline=true" || true
       - name: Enroll agent and ingest synthetic syslog via localfile
         run: |
           cd /tmp/wazuh-docker/single-node
           token="$(docker compose exec -T wazuh.manager /var/wazuh-manager/bin/wazuh-manager-authd --create-enrollment-token --address "$WAZUH_HOST_IP" --max-uses 1 --ttl 1h | head -1)"
           echo "::add-mask::$token"
           # re-base syslog timestamps to now, preserving offsets
-          python3 - "$GITHUB_WORKSPACE/data/synthetic-auth-logs.syslog" /tmp/auth.log <<'PY'
+          python3 - "$GITHUB_WORKSPACE/data/synthetic-auth-logs.syslog" /tmp/auth-full.log <<'PY'
           import datetime, re, sys
           lines = open(sys.argv[1]).read().splitlines()
           fmt = "%b %d %H:%M:%S"
@@ -91,15 +113,25 @@ jobs:
           open(sys.argv[2], "w").write("\n".join(out) + "\n")
           print("re-based", len(out), "syslog lines; shift", shift)
           PY
+          : > /tmp/auth.log
           docker run -d --name siem-agent --network host \
             -e WAZUH_ENROLLMENT_TOKEN="$token" \
             -e WAZUH_AGENT_NAME=siem-core-test-agent \
             -v /tmp/auth.log:/var/log/siem-auth.log:ro \
             wazuh/wazuh-agent:5.0.0@sha256:d87b12ff626ac3719fa6a6d3b5773fa7120788b24f76b1c3c862a9eeab1d5ef6
           sleep 30
-          docker exec siem-agent sh -c 'grep -q siem-auth /var/ossec/etc/ossec.conf || printf "\n<ossec_config>\n  <localfile>\n    <log_format>syslog</log_format>\n    <location>/var/log/siem-auth.log</location>\n  </localfile>\n</ossec_config>\n" >> /var/ossec/etc/ossec.conf'
+          docker exec siem-agent sh -c 'grep -q siem-auth /var/ossec/etc/ossec.conf || printf "\n<ossec_config>\n  <localfile>\n    <log_format>syslog</log_format>\n    <location>/var/log/siem-auth.log</location>\n    <only-future-events>no</only-future-events>\n  </localfile>\n</ossec_config>\n" >> /var/ossec/etc/ossec.conf'
           docker restart siem-agent
+          sleep 60
+          # restart manager mid-ingestion, then append second half
+          head -n 16 /tmp/auth-full.log >> /tmp/auth.log
+          sleep 60
+          docker compose restart wazuh.manager
+          sleep 60
+          tail -n +17 /tmp/auth-full.log >> /tmp/auth.log
           docker logs --tail 50 siem-agent || true
+          mkdir -p "$GITHUB_WORKSPACE/results"
+          echo "manager restarted mid-ingestion; second half appended after restart" > "$GITHUB_WORKSPACE/results/wazuh-restart-marker.txt"
       - name: Run test
         run: python3 scripts/wazuh_test.py
       - name: Resource usage
