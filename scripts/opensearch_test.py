@@ -18,8 +18,15 @@ RULE_ID = str(uuid.uuid5(uuid.NAMESPACE_URL, "siem-core-test/ssh-failure"))
 
 SIGMA_RULE = f"""title: SIEM Core Test SSH Authentication Failure
 id: {RULE_ID}
-status: test
+status: experimental
 description: Synthetic SSH authentication failure for core-selection test
+author: SIEM core-selection test
+date: 2026/12/29
+modified: 2026/12/29
+references:
+    - https://docs.opensearch.org/latest/security-analytics/api-tools/rule-api/
+tags:
+    - attack.credential_access
 logsource:
     product: linux
     service: sshd
@@ -28,6 +35,8 @@ detection:
         auth_result: failure
     condition: selection
 level: medium
+falsepositives:
+    - Unknown
 """
 
 def call(method, path, body=None, ndjson=False, raw=False, auth=True,
@@ -85,8 +94,12 @@ def dashboards_call(method, path, body=None, raw=False):
 def bulk(events):
     lines = []
     for e in events:
-        doc = {"@timestamp": e["timestamp"], "user": e["user"], "src_ip": e["src_ip"],
-               "auth_result": e["auth_result"], "service": e["service"],
+        # Index field names differ from Sigma field names: an alias named
+        # e.g. "user" cannot replace the existing keyword mapper "user"
+        # (run 52562218384: mapper [user] type conflict).
+        doc = {"@timestamp": e["timestamp"], "user_name": e["user"],
+               "source_ip": e["src_ip"],
+               "event_auth_result": e["auth_result"], "service": e["service"],
                "message": e["message"]}
         lines += [json.dumps({"index": {"_index": "siem-auth-logs"}}), json.dumps(doc)]
     return call("POST", "/_bulk?refresh=true", "\n".join(lines) + "\n", ndjson=True)
@@ -119,8 +132,8 @@ def main():
     result["steps"]["unauthenticated_status"] = call("GET", "/", auth=False)[0]
     result["steps"]["default_password_status"] = default_password_test()
     s, _ = call("PUT", "/siem-auth-logs", {"mappings": {"properties": {
-        "@timestamp": {"type": "date"}, "user": {"type": "keyword"},
-        "src_ip": {"type": "ip"}, "auth_result": {"type": "keyword"},
+        "@timestamp": {"type": "date"}, "user_name": {"type": "keyword"},
+        "source_ip": {"type": "ip"}, "event_auth_result": {"type": "keyword"},
         "service": {"type": "keyword"}, "message": {"type": "text"}}}})
     result["steps"]["create_index"] = {"status": s}
     events, digest = load_events()
@@ -130,25 +143,54 @@ def main():
     # custom Sigma rule + field mappings + detector with real trigger.
     # Security Analytics can lag cluster health; retry rule creation with a
     # longer timeout and record attempts (run 52558322031 timed out here).
+    def find_custom_rule():
+        """Return generated _id if our Sigma rule already exists, else None.
+        A timed-out create may still have succeeded server-side; retrying
+        with the same Sigma id then fails (run 52562218384 attempt 2: 500)."""
+        ss, bb = call("POST",
+                      "/_plugins/_security_analytics/rules/_search?pre_packaged=false",
+                      {"from": 0, "size": 100, "query": {"match_all": {}}})
+        if ss == 200 and isinstance(bb, dict):
+            for hit in bb.get("hits", {}).get("hits", []):
+                if RULE_ID in json.dumps(hit.get("_source", {})):
+                    return hit.get("_id")
+        return None
     rule_attempts = []
     s, b = None, ""
+    generated_rule_id = None
     for attempt in range(1, 6):
         s, b = call("POST", "/_plugins/_security_analytics/rules?category=linux",
                     SIGMA_RULE, raw=True, timeout=120)
         rule_attempts.append({"attempt": attempt, "status": s,
                               "body": b[:500] if isinstance(b, str) else b})
-        if s is not None:
+        if s in (200, 201):
+            try:
+                generated_rule_id = json.loads(b).get("_id")
+            except Exception:
+                generated_rule_id = None
+            break
+        # timeout or 5xx: the rule may exist already; look before retrying
+        generated_rule_id = find_custom_rule()
+        if generated_rule_id:
+            rule_attempts.append({"attempt": attempt,
+                                  "note": "rule found by search after failure",
+                                  "generated_rule_id": generated_rule_id})
+            s = 200
+            break
+        if s is not None and s < 500:
             break
         time.sleep(30)
     result["steps"]["create_custom_rule"] = {
         "status": s, "body": b[:1000] if isinstance(b, str) else b,
+        "generated_rule_id": generated_rule_id,
         "attempts": rule_attempts}
     s, b = call("POST", "/_plugins/_security_analytics/mappings", {
         "index_name": "siem-auth-logs", "rule_topic": "linux",
+        "partial": True,
         "alias_mappings": {"properties": {
-            "auth_result": {"type": "alias", "path": "auth_result"},
-            "user": {"type": "alias", "path": "user"},
-            "src_ip": {"type": "alias", "path": "src_ip"}}}})
+            "auth_result": {"type": "alias", "path": "event_auth_result"},
+            "user": {"type": "alias", "path": "user_name"},
+            "src_ip": {"type": "alias", "path": "source_ip"}}}})
     result["steps"]["field_mappings"] = {"status": s, "body": b}
     # mapping proof for the Sigma rule field auth_result
     result["steps"]["mappings_view"] = call(
@@ -164,15 +206,23 @@ def main():
                    "config_type": "webhook", "is_enabled": True,
                    "webhook": {"url": "http://host.docker.internal:18080/alert"}}})
     result["steps"]["webhook_channel"] = {"status": s, "body": b}
+    # Detector payload follows the documented example: inputs is a list of
+    # {detector_input: {...}} and a custom rule is referenced by the
+    # generated _id from rule creation, not the Sigma UUID
+    # (run 52562218384: parsing_exception with the old shape).
+    detector_rule_id = generated_rule_id or RULE_ID
     s, b = call("POST", "/_plugins/_security_analytics/detectors", {
         "enabled": True, "name": "siem-core-test-detector", "detector_type": "linux",
+        "type": "detector",
         "schedule": {"period": {"interval": 1, "unit": "MINUTES"}},
-        "inputs": {"detector_input": [{
+        "inputs": [{"detector_input": {
             "description": "synthetic auth logs", "indices": ["siem-auth-logs"],
-            "custom_rules": [{"id": RULE_ID}]}]},
+            "custom_rules": [{"id": detector_rule_id}]}}],
         "triggers": [{"id": str(uuid.uuid4()), "name": "ssh-failure-trigger",
-                      "severity": "2", "ids": [RULE_ID],
-                      "sev_levels": ["medium", "high", "critical"], "tags": [],
+                      "severity": "2", "ids": [detector_rule_id],
+                      "types": [],
+                      "sev_levels": ["medium", "high", "critical"],
+                      "tags": ["attack.credential_access"],
                       "actions": [{"id": str(uuid.uuid4()),
                                    "name": "webhook-action",
                                    "destination_id": "siem-core-test-webhook",
@@ -205,11 +255,13 @@ def main():
     result["steps"]["searchable_count"] = count
     result["steps"]["lost_or_duplicate"] = (count - len(events)) if count is not None else None
     time.sleep(120)
-    result["steps"]["findings"] = call(
-        "GET", "/_plugins/_security_analytics/findings/_search?size=100")[1]
+    findings_path = "/_plugins/_security_analytics/findings/_search?size=100"
+    if detector_id:
+        findings_path += f"&detector_id={detector_id}"
+    result["steps"]["findings"] = call("GET", findings_path)[1]
     if detector_id:
         result["steps"]["alerts"] = call(
-            "GET", f"/_plugins/_security_analytics/alerts?detectorId={detector_id}")[1]
+            "GET", f"/_plugins/_security_analytics/alerts?detector_id={detector_id}")[1]
     result["steps"]["webhook_test_send"] = call(
         "POST", "/_plugins/_notifications/feature/test/siem-core-test-webhook",
         {"message": "SIEM core test webhook proof"})[0]
@@ -223,8 +275,10 @@ def main():
         s, b = call("GET", f"/_plugins/_security_analytics/detectors/{detector_id}")
         open("results/export/opensearch-detector.json", "w").write(json.dumps(b, indent=2))
         result["steps"]["export_detector_status"] = s
+    reimport_yaml = open("results/export/opensearch-rule.yml").read().replace(
+        RULE_ID, str(uuid.uuid4()))
     s, b = call("POST", "/_plugins/_security_analytics/rules?category=linux",
-                open("results/export/opensearch-rule.yml").read(), raw=True)
+                reimport_yaml, raw=True)
     result["steps"]["reimport_rule_status"] = s
     # dashboard saved-objects export/import round-trip
     dashboards_call("POST", "/api/saved_objects/index-pattern/siem-auth",
