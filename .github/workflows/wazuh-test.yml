@@ -207,22 +207,52 @@ jobs:
               steps[name] = {"status": s, "body": b}
               print(name, s, json.dumps(b)[:500])
               return s in (200, 201)
-          # The Content Manager API expects the payload wrapped in a
-          # resource field (run 52583204330: 400 Missing [resource] field).
+          # Build the integration payload from an existing integration's
+          # resource structure read from the same API/index, so required
+          # fields are not discovered one full run at a time (Dual
+          # condition). The payload is wrapped in resource (run
+          # 52583204330) with a metadata block (run 52584705863).
+          s0, b0 = call("POST", "/wazuh-threatintel-integrations/_search?size=5",
+                        {"query": {"match_all": {}}})
+          template = None
+          def find_resource(obj):
+              if isinstance(obj, dict):
+                  if isinstance(obj.get("metadata"), dict) and "title" in obj:
+                      return obj
+                  for v in obj.values():
+                      r = find_resource(v)
+                      if r:
+                          return r
+              if isinstance(obj, list):
+                  for v in obj:
+                      r = find_resource(v)
+                      if r:
+                          return r
+              return None
+          for h in b0.get("hits", {}).get("hits", []) if isinstance(b0, dict) else []:
+              template = find_resource(h.get("_source", {}))
+              if template:
+                  break
+          import copy
+          resource = copy.deepcopy(template) if template else {}
+          for k in ("id", "_id", "mode"):
+              resource.pop(k, None)
+          resource.update({"title": "siem-core-test",
+                           "category": "access-management",
+                           "author": "SIEM core-selection test",
+                           "enabled": True})
+          md = resource.get("metadata") if isinstance(resource.get("metadata"), dict) else {}
+          md.update({"title": "siem-core-test",
+                     "author": "SIEM core-selection test",
+                     "description": "Synthetic auth test integration"})
+          resource["metadata"] = md
+          steps["integration_template_keys"] = {
+              "status": s0, "body": sorted(resource.keys()),
+              "metadata_keys": sorted(md.keys())}
+          print("integration template keys", sorted(resource.keys()),
+                "metadata", sorted(md.keys()))
           s, b = call("POST", "/_plugins/_content_manager/integrations",
-                      {"resource": {"title": "siem-core-test",
-                                    "category": "access-management",
-                                    "author": "SIEM core-selection test",
-                                    "enabled": True,
-                                    "metadata": {
-                                        "title": "siem-core-test",
-                                        "author": "SIEM core-selection test",
-                                        "description": "Synthetic auth test integration",
-                                        "date": "2026-12-29T00:00:00Z",
-                                        "modified": "2026-12-29T00:00:00Z",
-                                        "documentation": "",
-                                        "references": [],
-                                        "supports": []}}})
+                      {"resource": resource})
           ok = record("create_integration_draft", s, b)
           def find_id(obj):
               if isinstance(obj, dict):
