@@ -40,8 +40,10 @@ jobs:
           host_ip="$(hostname -I | awk '{print $1}')"
           echo "agent SAN host ip recorded"
           sudo bash ../tools/utils/deployment/certificates-conf.sh --cert --copy --priv --agent-san "$host_ip"
-          bash ../tools/utils/deployment/credentials-conf.sh
-          pw="$(grep '^WAZUH_INDEXER_ADMIN_PASSWORD=' config/credentials/indexer.env | cut -d= -f2-)"
+          # credentials-conf.sh must also run with sudo: certificates-conf.sh
+          # created config/ as root (run 52559089732 failed here without it)
+          sudo bash ../tools/utils/deployment/credentials-conf.sh
+          pw="$(sudo grep '^WAZUH_INDEXER_ADMIN_PASSWORD=' config/credentials/indexer.env | cut -d= -f2-)"
           echo "::add-mask::$pw"
           echo "WAZUH_INDEXER_ADMIN_PASSWORD=$pw" >> "$GITHUB_ENV"
           echo "WAZUH_HOST_IP=$host_ip" >> "$GITHUB_ENV"
