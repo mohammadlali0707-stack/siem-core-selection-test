@@ -2,6 +2,8 @@ services:
   opensearch:
     image: opensearchproject/opensearch:3.10.1@sha256:e4376b22e50c281676aba06a35eefcb28c6481d956ac751c71f2a4551eb4a108
     container_name: siem-opensearch
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
       - discovery.type=single-node
       - OPENSEARCH_JAVA_OPTS=-Xms4g -Xmx4g
