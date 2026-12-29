@@ -287,6 +287,12 @@ jobs:
               s, b = call("POST", "/_plugins/_content_manager/rules",
                           {"integration": integration_id, "resource": rule})
               ok = record("create_rule_draft", s, b)
+              # Detector must reference the generated rule id, not the
+              # sigma_id (run 52588890400: No custom rules found for IDs).
+              generated_rule_id = find_id(b)
+              if generated_rule_id:
+                  rule_id = generated_rule_id
+              steps["detector_rule_id"] = {"status": s, "body": rule_id}
           else:
               ok = False
               steps["create_rule_draft"] = {"status": None,
