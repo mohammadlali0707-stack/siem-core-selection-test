@@ -48,3 +48,62 @@ def write_result(name, payload):
         json.dump(payload, f, indent=2, ensure_ascii=False)
     print(f"result written: {path}")
     return path
+
+def resource_gate(min_cpu=4, min_ram_gb=8, min_free_disk_gb=50):
+    """Gate consistent with stack-lock minimums and measured runner
+    (4 CPU, 15 GiB RAM, 85 GiB free). Returns (ok, detail)."""
+    import shutil
+    cpu = os.cpu_count() or 0
+    mem = {}
+    for line in open("/proc/meminfo"):
+        k, v = line.split(":", 1)
+        mem[k] = int(v.split()[0]) / 1048576  # GiB
+    free_disk = shutil.disk_usage("/").free / 2**30
+    detail = {"cpu": cpu, "ram_total_gib": round(mem.get("MemTotal", 0), 1),
+              "ram_available_gib": round(mem.get("MemAvailable", 0), 1),
+              "free_disk_gib": round(free_disk, 1),
+              "thresholds": {"cpu": min_cpu, "ram_gb": min_ram_gb,
+                             "free_disk_gb": min_free_disk_gb}}
+    ok = cpu >= min_cpu and mem.get("MemTotal", 0) >= min_ram_gb and free_disk >= min_free_disk_gb
+    return ok, detail
+
+def base_security_probe(ports):
+    """Listening sockets + TLS presence per port. No credential values."""
+    out = {}
+    try:
+        out["listening"] = subprocess.run(["ss", "-tln"], capture_output=True,
+                                          text=True, timeout=20).stdout
+    except Exception as e:
+        out["listening"] = f"error: {e}"
+    import socket, ssl as _ssl
+    for port in ports:
+        entry = {}
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+                entry["tcp_open"] = True
+                try:
+                    ctx = _ssl._create_unverified_context()
+                    with ctx.wrap_socket(s, server_hostname="127.0.0.1") as tls:
+                        entry["tls"] = tls.version()
+                except Exception:
+                    entry["tls"] = None
+        except Exception as e:
+            entry["tcp_open"] = False
+            entry["error"] = str(e)
+        out[str(port)] = entry
+    return out
+
+def webhook_receiver(port=18080):
+    """Local-only alert receiver; returns (server, received_list)."""
+    import http.server, threading
+    received = []
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            received.append(body.decode(errors="replace")[:4000])
+            self.send_response(200); self.end_headers()
+        def log_message(self, *a):
+            pass
+    srv = http.server.HTTPServer(("127.0.0.1", port), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, received
