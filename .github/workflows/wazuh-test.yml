@@ -47,42 +47,6 @@ jobs:
           echo "::add-mask::$pw"
           echo "WAZUH_INDEXER_ADMIN_PASSWORD=$pw" >> "$GITHUB_ENV"
           echo "WAZUH_HOST_IP=$host_ip" >> "$GITHUB_ENV"
-      - name: Disable vulnerability detection before first start
-        run: |
-          cd /tmp/wazuh-docker/single-node
-          # Manager config is mounted from config/wazuh_manager/ in the
-          # official stack; set <enabled>no</enabled> in the
-          # <vulnerability-detection> block before first start.
-          cfg=$(find config -name 'wazuh-manager.conf' | head -1)
-          echo "manager config: $cfg"
-          python3 - "$cfg" <<'PY'
-          import re, sys
-          p = sys.argv[1]
-          text = open(p).read()
-          if "<vulnerability-detection>" in text:
-              text = re.sub(r"(<vulnerability-detection>\s*<enabled>)yes(</enabled>)",
-                            r"\1no\2", text)
-          else:
-              text = text.replace("</wazuh_config>",
-                  "  <vulnerability-detection>\n    <enabled>no</enabled>\n"
-                  "  </vulnerability-detection>\n</wazuh_config>")
-          open(p, "w").write(text)
-          assert "<enabled>no</enabled>" in open(p).read()
-          print("vulnerability detection disabled in manager config")
-          PY
-      - name: Disable Content Manager external CTI sync in indexer config
-        run: |
-          cd /tmp/wazuh-docker/single-node
-          cfg=$(find config -name 'opensearch.yml' | head -1)
-          echo "indexer config: $cfg"
-          cat >> "$cfg" <<'YML'
-          plugins.content_manager.catalog.update_on_start: true
-          plugins.content_manager.catalog.update_on_schedule: false
-          plugins.content_manager.catalog.update_on_demand: false
-          plugins.content_manager.telemetry.enabled: false
-          opensearch.notifications.core.http.host_deny_list: []
-          YML
-          grep -c 'plugins.content_manager' "$cfg"
       - name: Start Wazuh 5.0.0 single-node
         run: |
           sudo sysctl -w vm.max_map_count=262144
@@ -100,7 +64,68 @@ jobs:
             sleep 10
           done
           [ "$healthy" = "1" ] || { echo "stack not healthy after 10 minutes"; docker compose logs --tail 100; exit 1; }
-          echo "packaged snapshots load on start; scheduled/on-demand CTI sync and telemetry are off"
+          echo "stack healthy; vulnerability detection and CTI sync are disabled in the next step, before ingestion"
+      - name: Disable vulnerability detection and external CTI sync (post-start, pre-ingestion)
+        run: |
+          cd /tmp/wazuh-docker/single-node
+          # In the pinned v5.0.0 single-node stack neither config file lives
+          # under config/ (run 52563811335: find returned empty): the manager
+          # config is /etc/wazuh-manager/wazuh-manager.conf in the manager
+          # container (volume wazuh_etc) and the indexer config is
+          # /usr/share/wazuh-indexer/config/opensearch.yml in the indexer
+          # container. Edit copies out of the containers per Wazuh 5.0 Docker
+          # docs, copy back, validate, restart. This runs after first start
+          # but before any agent enrollment or ingestion; external feed
+          # egress is already blocked by the loopback extra_hosts override.
+          if ! docker compose cp wazuh.manager:/etc/wazuh-manager/wazuh-manager.conf ./wazuh-manager.conf; then
+            echo "ERROR: wazuh-manager.conf not found at /etc/wazuh-manager/wazuh-manager.conf in wazuh.manager container"
+            echo "Files under config/:"; find config -type f | sort
+            exit 1
+          fi
+          python3 - <<'PY'
+          import re
+          p = "wazuh-manager.conf"
+          text = open(p).read()
+          if "<vulnerability-detection>" in text:
+              text2 = re.sub(r"(<vulnerability-detection>\s*<enabled>)yes(</enabled>)",
+                             r"\1no\2", text)
+          else:
+              text2 = text.replace("</wazuh_config>",
+                  "  <vulnerability-detection>\n    <enabled>no</enabled>\n"
+                  "  </vulnerability-detection>\n</wazuh_config>")
+          open(p, "w").write(text2)
+          assert "<enabled>no</enabled>" in open(p).read()
+          print("vulnerability detection disabled in manager config")
+          PY
+          docker compose cp ./wazuh-manager.conf wazuh.manager:/etc/wazuh-manager/wazuh-manager.conf
+          docker compose exec -T wazuh.manager chown root:wazuh-manager /etc/wazuh-manager/wazuh-manager.conf
+          docker compose exec -T wazuh.manager /var/wazuh-manager/bin/wazuh-manager-conf validate
+          if ! docker compose cp wazuh.indexer:/usr/share/wazuh-indexer/config/opensearch.yml ./opensearch.yml; then
+            echo "ERROR: opensearch.yml not found at /usr/share/wazuh-indexer/config/opensearch.yml in wazuh.indexer container"
+            echo "Files under config/:"; find config -type f | sort
+            exit 1
+          fi
+          if ! grep -q 'plugins.content_manager' opensearch.yml; then
+            cat >> opensearch.yml <<'YML'
+          plugins.content_manager.catalog.update_on_start: true
+          plugins.content_manager.catalog.update_on_schedule: false
+          plugins.content_manager.catalog.update_on_demand: false
+          plugins.content_manager.telemetry.enabled: false
+          opensearch.notifications.core.http.host_deny_list: []
+          YML
+          fi
+          grep -c 'plugins.content_manager' opensearch.yml
+          chmod 644 opensearch.yml
+          docker compose cp ./opensearch.yml wazuh.indexer:/usr/share/wazuh-indexer/config/opensearch.yml
+          docker compose restart wazuh.indexer wazuh.manager
+          healthy=0
+          for i in $(seq 1 60); do
+            docker compose ps
+            if [ "$(docker compose ps | grep -c '(healthy)')" = "3" ]; then healthy=1; break; fi
+            sleep 10
+          done
+          [ "$healthy" = "1" ] || { echo "stack not healthy after config restart"; docker compose logs --tail 100; exit 1; }
+          echo "vulnerability detection off; scheduled/on-demand CTI sync and telemetry off"
       - name: Enroll agent and ingest synthetic syslog via localfile
         run: |
           cd /tmp/wazuh-docker/single-node
