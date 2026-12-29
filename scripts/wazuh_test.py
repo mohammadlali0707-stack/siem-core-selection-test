@@ -40,6 +40,13 @@ def main():
         write_result("wazuh", result); sys.exit(1)
     _, digest = load_events()
     result["dataset_sha256"] = digest
+    # actual compressed/re-based event time range, written by the workflow
+    # ingestion step using the same common.rebase method as OpenSearch
+    try:
+        result["event_time_range"] = json.load(
+            open("results/wazuh-event-times.json"))
+    except Exception as e:
+        result["event_time_range"] = {"error": f"not recorded: {e}"}
     result["vulnerability_feed"] = ("disabled via <vulnerability-detection>"
                                     "<enabled>no</enabled> before first start; "
                                     "isolated-log-test limitation")
