@@ -42,3 +42,14 @@ Standard GitHub-hosted runner, public repository: `ubuntu-24.04`,
 standard runners on public repositories. Job timeout capped at 60 minutes,
 one job at a time, no larger runners, no paid services. Actual CPU/RAM/free
 disk are recorded at the start of every job before installation.
+
+
+## Runner alignment (measured)
+
+Standard public runner measured by runner-check run 52548747202:
+4 CPU, 15 GiB RAM, 85 GiB free disk (see docs/runner-evidence.md).
+Gates: Wazuh 4 CPU / 8 GB RAM / 50 GB free disk; OpenSearch
+4 CPU / 8 GB RAM / 20 GB free disk. Content Manager external CTI
+synchronization is disabled in indexer configuration for this test
+(scheduled, on-demand and telemetry off; packaged snapshots loaded
+offline); vulnerability detection is disabled in the manager.
