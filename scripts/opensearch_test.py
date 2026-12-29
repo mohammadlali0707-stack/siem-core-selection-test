@@ -30,7 +30,8 @@ detection:
 level: medium
 """
 
-def call(method, path, body=None, ndjson=False, raw=False, auth=True):
+def call(method, path, body=None, ndjson=False, raw=False, auth=True,
+         timeout=60):
     data = None
     headers = {}
     if auth:
@@ -40,12 +41,15 @@ def call(method, path, body=None, ndjson=False, raw=False, auth=True):
         headers["Content-Type"] = "application/x-ndjson" if ndjson else "application/json"
     req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, context=CTX, timeout=60) as r:
+        with urllib.request.urlopen(req, context=CTX, timeout=timeout) as r:
             text = r.read().decode(errors="replace")
             return r.status, text if raw else json.loads(text or "{}")
     except urllib.error.HTTPError as e:
         text = e.read().decode(errors="replace")[:2000]
         return e.code, text if raw else {"error": text}
+    except Exception as e:  # timeout / connection error: record, do not crash
+        msg = f"{type(e).__name__}: {e}"
+        return None, msg if raw else {"error": msg}
 
 def default_password_test():
     """Try vendor-default credential pairs; record status only, no values."""
@@ -58,6 +62,8 @@ def default_password_test():
                 out[user] = r.status
         except urllib.error.HTTPError as e:
             out[user] = e.code
+        except Exception as e:
+            out[user] = f"error: {type(e).__name__}"
     return out
 
 def dashboards_call(method, path, body=None, raw=False):
@@ -72,6 +78,9 @@ def dashboards_call(method, path, body=None, raw=False):
     except urllib.error.HTTPError as e:
         text = e.read().decode(errors="replace")[:2000]
         return e.code, text if raw else {"error": text}
+    except Exception as e:  # timeout / connection error: record, do not crash
+        msg = f"{type(e).__name__}: {e}"
+        return None, msg if raw else {"error": msg}
 
 def bulk(events):
     lines = []
@@ -118,10 +127,22 @@ def main():
     events, rebase_info = rebase(events)
     result["dataset_sha256"] = digest
     result["event_time_range"] = rebase_info
-    # custom Sigma rule + field mappings + detector with real trigger
-    s, b = call("POST", "/_plugins/_security_analytics/rules?category=linux",
-                SIGMA_RULE, raw=True)
-    result["steps"]["create_custom_rule"] = {"status": s, "body": b[:1000]}
+    # custom Sigma rule + field mappings + detector with real trigger.
+    # Security Analytics can lag cluster health; retry rule creation with a
+    # longer timeout and record attempts (run 52558322031 timed out here).
+    rule_attempts = []
+    s, b = None, ""
+    for attempt in range(1, 6):
+        s, b = call("POST", "/_plugins/_security_analytics/rules?category=linux",
+                    SIGMA_RULE, raw=True, timeout=120)
+        rule_attempts.append({"attempt": attempt, "status": s,
+                              "body": b[:500] if isinstance(b, str) else b})
+        if s is not None:
+            break
+        time.sleep(30)
+    result["steps"]["create_custom_rule"] = {
+        "status": s, "body": b[:1000] if isinstance(b, str) else b,
+        "attempts": rule_attempts}
     s, b = call("POST", "/_plugins/_security_analytics/mappings", {
         "index_name": "siem-auth-logs", "rule_topic": "linux",
         "alias_mappings": {"properties": {
@@ -171,7 +192,12 @@ def main():
     half = len(events) // 2
     t_ing = time.time()
     result["steps"]["ingest_first_half"] = bulk(events[:half])[0]
-    subprocess.run(["docker", "restart", "siem-opensearch"], timeout=180)
+    try:
+        subprocess.run(["docker", "restart", "siem-opensearch"], timeout=180)
+        result["steps"]["restart_container"] = {"status": "ok"}
+    except Exception as e:
+        result["steps"]["restart_container"] = {
+            "status": f"error: {type(e).__name__}: {e}"}
     result["steps"]["restart_health"] = wait_health()[0]
     result["steps"]["ingest_second_half"] = bulk(events[half:])[0]
     result["steps"]["ingest_seconds"] = round(time.time() - t_ing, 2)
