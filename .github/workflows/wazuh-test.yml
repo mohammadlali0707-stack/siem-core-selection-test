@@ -74,10 +74,11 @@ jobs:
           cfg=$(find config -name 'opensearch.yml' | head -1)
           echo "indexer config: $cfg"
           cat >> "$cfg" <<'YML'
-          plugins.content_manager.catalog.update_on_start: false
+          plugins.content_manager.catalog.update_on_start: true
           plugins.content_manager.catalog.update_on_schedule: false
           plugins.content_manager.catalog.update_on_demand: false
           plugins.content_manager.telemetry.enabled: false
+          opensearch.notifications.core.http.host_deny_list: []
           YML
           grep -c 'plugins.content_manager' "$cfg"
       - name: Start Wazuh 5.0.0 single-node
@@ -85,7 +86,10 @@ jobs:
           sudo sysctl -w vm.max_map_count=262144
           cd /tmp/wazuh-docker/single-node
           # test-only: indexer API on localhost for evidence queries
-          printf 'services:\n  wazuh.indexer:\n    ports:\n      - "127.0.0.1:9200:9200"\n    extra_hosts:\n      - "host.docker.internal:host-gateway"\n' > override.yml
+          printf 'services:\n  wazuh.indexer:\n    ports:\n      - "127.0.0.1:9200:9200"\n    extra_hosts:\n      - "host.docker.internal:host-gateway"\n      - "api.cloud.wazuh.com:127.0.0.1"\n  wazuh.manager:\n    extra_hosts:\n      - "api.cloud.wazuh.com:127.0.0.1"\n' > override.yml
+          # GeoIP/CTI egress blocked in scope: api.cloud.wazuh.com resolves to
+          # loopback inside manager+indexer, so daily GeoIP download and any
+          # CTI call fail closed and packaged databases/snapshots are used.
           docker compose -f docker-compose.yml -f override.yml up -d
           healthy=0
           for i in $(seq 1 60); do
@@ -94,8 +98,7 @@ jobs:
             sleep 10
           done
           [ "$healthy" = "1" ] || { echo "stack not healthy after 10 minutes"; docker compose logs --tail 100; exit 1; }
-          # load packaged content snapshots offline (external CTI sync is off)
-          curl -sk -u "admin:$WAZUH_INDEXER_ADMIN_PASSWORD" -X POST "https://127.0.0.1:9200/_plugins/_content_manager/update?offline=true" || true
+          echo "packaged snapshots load on start; scheduled/on-demand CTI sync and telemetry are off"
       - name: Enroll agent and ingest synthetic syslog via localfile
         run: |
           cd /tmp/wazuh-docker/single-node
@@ -108,7 +111,7 @@ jobs:
           fmt = "%b %d %H:%M:%S"
           year = 2026
           times = [datetime.datetime.strptime(l[:15], fmt).replace(year=year) for l in lines]
-          shift = datetime.datetime.now() - datetime.timedelta(hours=2) - min(times)
+          shift = datetime.datetime.now() - datetime.timedelta(minutes=5) - min(times)
           out = [(t + shift).strftime(fmt) + l[15:] for t, l in zip(times, lines)]
           open(sys.argv[2], "w").write("\n".join(out) + "\n")
           print("re-based", len(out), "syslog lines; shift", shift)
