@@ -9,6 +9,7 @@ services:
       - OPENSEARCH_JAVA_OPTS=-Xms4g -Xmx4g
       - OPENSEARCH_INITIAL_ADMIN_PASSWORD=${OS_ADMIN_PASSWORD:?generated in job}
       - bootstrap.memory_lock=true
+      - opensearch.notifications.core.http.host_deny_list=[]
     ulimits:
       memlock: {soft: -1, hard: -1}
       nofile: {soft: 65536, hard: 65536}
