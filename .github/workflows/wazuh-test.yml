@@ -324,6 +324,11 @@ jobs:
               # system-auth maps to category system-activity; prefer
               # that index so zero findings are meaningful.
               concrete = next((n for n in names if "system-activity" in n), None) or next((n for n in names if "access" in n), None) or (names[0] if names else "wazuh-events-v5-system-activity")
+              # API wants the data stream name, not its backing index
+              # (run 52602910331: Threat detectors can only be created
+              # for wazuh-events-v5 data sources).
+              if concrete.startswith(".ds-"):
+                  concrete = concrete[4:].rsplit("-", 1)[0]
               steps["detector_index"] = {"status": si, "body": concrete,
                                           "candidates": names}
               print("detector concrete index", concrete)
