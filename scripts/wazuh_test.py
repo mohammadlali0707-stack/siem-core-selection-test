@@ -55,18 +55,26 @@ def main():
                                  "seconds": round(time.time() - t0, 1)}
     result["steps"]["base_security"] = base_security_probe([443, 1517, 55000])
     result["steps"]["unauthenticated_status"] = call("GET", "/", auth=False)[0]
+    # vendor-default credential pairs: status only, no values recorded
+    _d = {}
+    for _u in ["admin", "kibanaserver"]:
+        _c = base64.b64encode(f"{_u}:{_u}".encode()).decode()
+        _r = urllib.request.Request(BASE + "/", headers={"Authorization": "Basic " + _c})
+        try:
+            with urllib.request.urlopen(_r, context=CTX, timeout=30) as _resp:
+                _d[_u] = _resp.status
+        except urllib.error.HTTPError as _e:
+            _d[_u] = _e.code
+    result["steps"]["default_password_status"] = _d
     # CTI / Content Manager sync status (detection content + vulnerabilities)
     for idx in [".wazuh-cti-consumers", "wazuh-threatintel-rules",
                 ".wazuh-threatintel-vulnerabilities"]:
         s, b = call("GET", f"/{idx}/_count")
         result["steps"][f"cti:{idx}"] = {"status": s, "count": b.get("count")}
     time.sleep(180)  # agent ingestion + detection window; recorded
-    counts(result, "before_restart")
-    # restart manager mid-test; agent file offsets must not lose/duplicate
-    subprocess.run(["docker", "restart", "single-node-wazuh.manager-1"],
-                   timeout=180, capture_output=True)
-    time.sleep(120)
-    counts(result, "after_restart")
+    # manager was restarted mid-ingestion in the workflow (between the
+    # two appended halves); counts here prove lost/duplicate behaviour
+    counts(result, "after_mid_ingestion_restart")
     for idx in ["wazuh-events-v5-*", "wazuh-findings-v5-*"]:
         s, b = call("POST", f"/{idx}/_search?size=100", {"query": {"match_all": {}}})
         result["steps"][f"search:{idx}"] = {"status": s, "body": b}
@@ -81,6 +89,41 @@ def main():
                 {"query": {"match_all": {}}})
     open("results/export/wazuh-rules-sample.json", "w").write(json.dumps(b, indent=2))
     result["steps"]["export_rules_status"] = s
+    # custom Sigma rule import via Content Manager (draft space)
+    rule_yaml = ("title: SIEM Core Test SSH Failure\n"
+                 "id: 11111111-2222-4333-8444-555555555555\n"
+                 "status: test\nlogsource:\n    product: linux\n"
+                 "detection:\n    selection:\n        event.action: ssh-failure\n"
+                 "    condition: selection\nlevel: medium\n")
+    open("results/export/wazuh-custom-rule.yml", "w").write(rule_yaml)
+    s, b = call("POST", "/_plugins/_content_manager/rules?space=draft",
+                {"rule": rule_yaml})
+    result["steps"]["custom_rule_import"] = {"status": s, "body": b}
+    # webhook destination + alerting monitor on findings
+    srv2, received2 = webhook_receiver(port=18081)
+    s, b = call("POST", "/_plugins/_notifications/configs", {
+        "config_id": "siem-core-test-webhook",
+        "config": {"name": "siem-core-test-webhook", "description": "local receiver",
+                   "config_type": "webhook", "is_enabled": True,
+                   "webhook": {"url": "http://host.docker.internal:18081/alert"}}})
+    result["steps"]["webhook_channel"] = {"status": s, "body": b}
+    s, b = call("POST", "/_plugins/_alerting/monitors", {
+        "type": "monitor", "name": "siem-core-test-monitor", "enabled": True,
+        "schedule": {"period": {"interval": 1, "unit": "MINUTES"}},
+        "inputs": [{"search": {"indices": ["wazuh-findings-v5-*"],
+                               "query": {"size": 0, "query": {"match_all": {}}}}}],
+        "triggers": [{"name": "findings-trigger", "severity": "2",
+                      "condition": {"script": {"source": "ctx.results[0].hits.total.value > 0",
+                                               "lang": "painless"}},
+                      "actions": [{"name": "webhook-action",
+                                   "destination_id": "siem-core-test-webhook",
+                                   "message_template": {"source": "Wazuh finding alert",
+                                                        "lang": "mustache"},
+                                   "throttle_enabled": False}]}]})
+    result["steps"]["alerting_monitor"] = {"status": s, "body": b}
+    time.sleep(90)
+    result["steps"]["webhook_received_count_monitor"] = len(received2)
+    srv2.shutdown()
     result["ground_truth"] = GROUND_TRUTH
     result["resources_after"] = resources()
     result["total_seconds"] = round(time.time() - t0, 1)
