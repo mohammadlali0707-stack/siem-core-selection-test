@@ -19,11 +19,11 @@ def load_events(path="data/synthetic-auth-logs.ndjson"):
     return events, hashlib.sha256(raw).hexdigest()
 
 def rebase(events):
-    """Shift fixed dataset timestamps so the first event is 2 hours ago,
+    """Shift fixed dataset timestamps so the first event is 5 minutes ago,
     preserving all offsets. Identical method for both stacks; recorded."""
     fmt = "%Y-%m-%dT%H:%M:%SZ"
     first = min(datetime.datetime.strptime(e["timestamp"], fmt) for e in events)
-    base = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) - datetime.timedelta(hours=2)
+    base = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) - datetime.timedelta(minutes=5)
     shift = base - first
     out = []
     for e in events:
