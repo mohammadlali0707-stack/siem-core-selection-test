@@ -1,11 +1,11 @@
 services:
   opensearch:
-    image: opensearchproject/opensearch:3.10.1
+    image: opensearchproject/opensearch:3.10.1@sha256:e4376b22e50c281676aba06a35eefcb28c6481d956ac751c71f2a4551eb4a108
     container_name: siem-opensearch
     environment:
       - discovery.type=single-node
       - OPENSEARCH_JAVA_OPTS=-Xms4g -Xmx4g
-      - OPENSEARCH_INITIAL_ADMIN_PASSWORD=${OS_ADMIN_PASSWORD:?set by workflow}
+      - OPENSEARCH_INITIAL_ADMIN_PASSWORD=${OS_ADMIN_PASSWORD:?generated in job}
       - bootstrap.memory_lock=true
     ulimits:
       memlock: {soft: -1, hard: -1}
@@ -15,7 +15,7 @@ services:
     volumes:
       - os-data:/usr/share/opensearch/data
   dashboards:
-    image: opensearchproject/opensearch-dashboards:3.10.0
+    image: opensearchproject/opensearch-dashboards:3.10.0@sha256:e4370aec7ab2eef7b99678101d0fa0c686669f3d85817bfefc97f5822ac05393
     container_name: siem-dashboards
     environment:
       - OPENSEARCH_HOSTS=https://opensearch:9200
