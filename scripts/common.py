@@ -18,19 +18,73 @@ def load_events(path="data/synthetic-auth-logs.ndjson"):
     events = [json.loads(line) for line in raw.decode().splitlines() if line.strip()]
     return events, hashlib.sha256(raw).hexdigest()
 
-def rebase(events):
-    """Shift fixed dataset timestamps so the first event is 5 minutes ago,
-    preserving all offsets. Identical method for both stacks; recorded."""
-    fmt = "%Y-%m-%dT%H:%M:%SZ"
-    first = min(datetime.datetime.strptime(e["timestamp"], fmt) for e in events)
-    base = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) - datetime.timedelta(minutes=5)
-    shift = base - first
+TIMESTAMP_FMT = "%Y-%m-%dT%H:%M:%SZ"
+# Between the last event of one scenario and the first event of the next.
+SCENARIO_GAP_SECONDS = 60
+# The last event of the whole dataset lands this many minutes before the run,
+# so no event is in the future and all of them sit inside the detector /
+# correlation window. With the fixed dataset (scenario durations summing to
+# 22 minutes) the compressed span is 27 minutes.
+LAST_EVENT_MINUTES_AGO = 3
+
+def rebase(events, now=None):
+    """Compress inter-scenario gaps and re-base onto the run time.
+
+    Offsets inside each scenario are preserved exactly; only the gap
+    between scenarios is compressed to SCENARIO_GAP_SECONDS. The last
+    event is placed LAST_EVENT_MINUTES_AGO before `now` (UTC), so the
+    whole dataset is in the recent past instead of stretching hours into
+    the future. Ground truth is unchanged: only timestamps move.
+    Identical method for both stacks. Returns (events, info) where info
+    records the method and the actual event time range for the result.
+    """
+    parsed = [(datetime.datetime.strptime(e["timestamp"], TIMESTAMP_FMT), e)
+              for e in events]
+    scenarios = {}
+    for t, e in parsed:
+        if not e.get("scenario"):
+            raise ValueError("event without scenario: cannot compress gaps")
+        scenarios.setdefault(e["scenario"], []).append(t)
+    # Scenario order follows each scenario's first original event.
+    order = sorted(scenarios, key=lambda s: min(scenarios[s]))
+    starts = {}
+    cursor = datetime.timedelta(0)
+    for name in order:
+        starts[name] = cursor
+        duration = max(scenarios[name]) - min(scenarios[name])
+        cursor += duration + datetime.timedelta(seconds=SCENARIO_GAP_SECONDS)
+    span = cursor - datetime.timedelta(seconds=SCENARIO_GAP_SECONDS)
+    if now is None:
+        now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    first_new = now - datetime.timedelta(minutes=LAST_EVENT_MINUTES_AGO) - span
     out = []
-    for e in events:
+    windows = {}
+    for t, e in parsed:
+        offset = starts[e["scenario"]] + (t - min(scenarios[e["scenario"]]))
+        new_t = first_new + offset
         e = dict(e)
-        e["timestamp"] = (datetime.datetime.strptime(e["timestamp"], fmt) + shift).strftime(fmt)
+        e["timestamp"] = new_t.strftime(TIMESTAMP_FMT)
         out.append(e)
-    return out, str(shift)
+        w = windows.setdefault(e["scenario"], [new_t, new_t])
+        w[0] = min(w[0], new_t)
+        w[1] = max(w[1], new_t)
+    info = {
+        "method": ("inter-scenario gaps compressed to "
+                   f"{SCENARIO_GAP_SECONDS}s between scenario end and next "
+                   "scenario start; intra-scenario offsets preserved exactly; "
+                   f"last event {LAST_EVENT_MINUTES_AGO} minutes before run"),
+        "scenario_gap_seconds": SCENARIO_GAP_SECONDS,
+        "last_event_minutes_ago": LAST_EVENT_MINUTES_AGO,
+        "original_first_event": min(t for t, _ in parsed).strftime(TIMESTAMP_FMT),
+        "original_last_event": max(t for t, _ in parsed).strftime(TIMESTAMP_FMT),
+        "rebased_first_event": first_new.strftime(TIMESTAMP_FMT),
+        "rebased_last_event": (first_new + span).strftime(TIMESTAMP_FMT),
+        "rebased_span_seconds": int(span.total_seconds()),
+        "scenario_windows_utc": {
+            name: [w[0].strftime(TIMESTAMP_FMT), w[1].strftime(TIMESTAMP_FMT)]
+            for name, w in windows.items()},
+    }
+    return out, info
 
 GROUND_TRUTH = {
     "S1_normal_login": {"expect": "no_alert"},
