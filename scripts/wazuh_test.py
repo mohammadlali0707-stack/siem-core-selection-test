@@ -96,8 +96,22 @@ def main():
                  "detection:\n    selection:\n        event.action: ssh-failure\n"
                  "    condition: selection\nlevel: medium\n")
     open("results/export/wazuh-custom-rule.yml", "w").write(rule_yaml)
-    s, b = call("POST", "/_plugins/_content_manager/rules?space=draft",
-                {"rule": rule_yaml})
+    # endpoint per Wazuh Indexer Content Manager API docs (5.0):
+    # POST /_plugins/_content_manager/rules, JSON envelope with
+    # integration + resource; user content lands in draft space.
+    s_int, b_int = call("POST", "/wazuh-threatintel-integrations/_search?size=1",
+                        {"query": {"match_all": {}}})
+    hits = b_int.get("hits", {}).get("hits", []) if isinstance(b_int, dict) else []
+    integration_id = hits[0].get("_id") if hits else None
+    result["steps"]["integration_lookup"] = {"status": s_int, "id": integration_id}
+    s, b = call("POST", "/_plugins/_content_manager/rules",
+                {"integration": integration_id,
+                 "resource": {"title": "SIEM Core Test SSH Failure",
+                              "id": "11111111-2222-4333-8444-555555555555",
+                              "status": "test", "level": "medium",
+                              "logsource": {"product": "linux"},
+                              "detection": {"selection": {"event.action": "ssh-failure"},
+                                            "condition": "selection"}}})
     result["steps"]["custom_rule_import"] = {"status": s, "body": b}
     # webhook destination + alerting monitor on findings
     srv2, received2 = webhook_receiver(port=18081)
@@ -122,8 +136,40 @@ def main():
                                    "throttle_enabled": False}]}]})
     result["steps"]["alerting_monitor"] = {"status": s, "body": b}
     time.sleep(90)
+    result["steps"]["webhook_test_send"] = call(
+        "POST", "/_plugins/_notifications/feature/test/siem-core-test-webhook",
+        {"message": "SIEM core test webhook proof"})[0]
+    time.sleep(5)
     result["steps"]["webhook_received_count_monitor"] = len(received2)
     srv2.shutdown()
+    # Wazuh dashboard saved-objects export/import (dashboard on 443)
+    def dash(method, path, body=None, raw=False):
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request("https://127.0.0.1:443" + path, data=data,
+            method=method, headers={"Authorization": AUTH, "osd-xsrf": "true",
+                                    "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, context=CTX, timeout=60) as r:
+                text = r.read().decode(errors="replace")
+                return r.status, text if raw else json.loads(text or "{}")
+        except urllib.error.HTTPError as e:
+            text = e.read().decode(errors="replace")[:2000]
+            return e.code, text if raw else {"error": text}
+    dash("POST", "/api/saved_objects/index-pattern/wazuh-findings",
+         {"attributes": {"title": "wazuh-findings-v5-*", "timeFieldName": "@timestamp"}})
+    dash("POST", "/api/saved_objects/dashboard/siem-core-test",
+         {"attributes": {"title": "SIEM core test", "panelsJSON": "[]"}})
+    s, ndjson = dash("POST", "/api/saved_objects/_export",
+        {"objects": [{"type": "dashboard", "id": "siem-core-test"}],
+         "includeReferencesDeep": True}, raw=True)
+    open("results/export/wazuh-dashboard.ndjson", "w").write(ndjson)
+    result["steps"]["dashboard_export_status"] = s
+    imp = subprocess.run(["curl", "-sk", "-o", "/dev/null", "-w", "%{http_code}",
+                   "-H", "osd-xsrf: true", "-H", f"Authorization: {AUTH}",
+                   "-F", "file=@results/export/wazuh-dashboard.ndjson",
+                   "https://127.0.0.1:443/api/saved_objects/_import?overwrite=true"],
+                  capture_output=True, text=True, timeout=60)
+    result["steps"]["dashboard_import_status"] = imp.stdout.strip()
     result["ground_truth"] = GROUND_TRUTH
     result["resources_after"] = resources()
     result["total_seconds"] = round(time.time() - t0, 1)
