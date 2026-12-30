@@ -1,0 +1,70 @@
+name: panel-demo
+on:
+  workflow_dispatch:
+    inputs:
+      panel_password_sha256:
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency: siem-test
+jobs:
+  panel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Generate admin password in-job (masked, env only)
+        run: |
+          pw="$(python3 -c 'import secrets,string; a=string.ascii_letters+string.digits; print(secrets.choice(string.ascii_lowercase)+secrets.choice(string.ascii_uppercase)+secrets.choice(string.digits)+secrets.choice("!@#%*-_")+"".join(secrets.choice(a) for _ in range(28)))')"
+          echo "::add-mask::$pw"
+          echo "OS_ADMIN_PASSWORD=$pw" >> "$GITHUB_ENV"
+      - name: Start OpenSearch and receiver
+        run: |
+          sudo sysctl -w vm.max_map_count=262144
+          mkdir -p results && docker compose -f opensearch/docker-compose.yml -f opensearch/docker-compose.webhook.yml up -d opensearch receiver
+      - name: Seed synthetic stream and monitors
+        run: python3 scripts/integrated_test.py
+      - name: Start panel connected to live OpenSearch and tunnel
+        run: |
+          PANEL_USER=mohammad PANEL_PASSWORD_SHA256=${{ inputs.panel_password_sha256 }} PANEL_PORT=8766 nohup python3 scripts/panel_server.py > panel.log 2>&1 &
+          for i in $(seq 1 30); do curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8766/api/alerts | grep -q 401 && break; sleep 2; done
+          curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8766/ > results/panel-unauth-status.txt
+          wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -O cloudflared
+          chmod +x cloudflared
+          nohup ./cloudflared tunnel --url http://127.0.0.1:8766 > tunnel.log 2>&1 &
+          for i in $(seq 1 30); do grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' tunnel.log && break; sleep 2; done
+          grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' tunnel.log | head -1 > results/panel-url.txt
+          cat results/panel-url.txt
+          nohup ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -R 80:127.0.0.1:8766 nokey@localhost.run > tunnel2.log 2>&1 &
+          for i in $(seq 1 30); do grep -o 'https://[a-z0-9.-]*\.lhr\.life' tunnel2.log && break; sleep 2; done
+          grep -o 'https://[a-z0-9.-]*\.lhr\.life' tunnel2.log | head -1 > results/panel-url2.txt
+          cat results/panel-url2.txt
+      - name: Upload panel URL artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: panel-demo-url
+          path: results/
+      - name: Inject live demo event after observation window
+        run: |
+          sleep 180
+          python3 - <<'PYEOF'
+          import base64,json,os,ssl,urllib.request
+          from datetime import datetime,timezone,timedelta
+          pw=os.environ["OS_ADMIN_PASSWORD"]
+          auth="Basic "+base64.b64encode(f"admin:{pw}".encode()).decode()
+          ctx=ssl._create_unverified_context()
+          now=datetime.now(timezone.utc)
+          lines=[]
+          for i in range(6):
+              ts=(now-timedelta(seconds=30-i*3)).strftime('%Y-%m-%dT%H:%M:%SZ')
+              lines.append(json.dumps({"@timestamp":ts,"event_type":"login_failure","user":"demo_043239","source_ip":"192.0.2.99"}))
+          req=urllib.request.Request("https://127.0.0.1:9200/siem-events/_bulk",data=("\n".join('{"index":{}}'+"\n"+l for l in lines)+"\n").encode(),headers={"Authorization":auth,"Content-Type":"application/x-ndjson"},method="POST")
+          print(urllib.request.urlopen(req,context=ctx).status)
+          PYEOF
+          sleep 90
+      - name: Keep panel online
+        run: sleep 2400
+      - name: Teardown
+        if: always()
+        run: docker compose -f opensearch/docker-compose.yml -f opensearch/docker-compose.webhook.yml down -v
