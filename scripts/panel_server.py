@@ -1,5 +1,5 @@
 """Read-only Persian SIEM panel backend connected to local OpenSearch."""
-import base64, json, os, ssl, urllib.request
+import base64, hashlib, json, os, ssl, urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -31,7 +31,21 @@ def fetch_alerts():
     return alerts
 
 class Handler(BaseHTTPRequestHandler):
+    def authorized(self):
+        h = self.headers.get("Authorization", "")
+        if not h.startswith("Basic "):
+            return False
+        try:
+            user, pw = base64.b64decode(h[6:]).decode().split(":", 1)
+        except Exception:
+            return False
+        return user == os.environ.get("PANEL_USER", "mohammad") and hashlib.sha256(pw.encode()).hexdigest() == os.environ.get("PANEL_PASSWORD_SHA256", "")
     def do_GET(self):
+        if not self.authorized():
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="SIEM"')
+            self.end_headers()
+            return
         if self.path == "/api/alerts":
             try:
                 payload = json.dumps({"alerts": fetch_alerts()}, ensure_ascii=False).encode()
