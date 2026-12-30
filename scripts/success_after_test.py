@@ -141,6 +141,9 @@ def main():
             "aggregations": {"by_ip": {"terms": {"field": "source_ip", "size": 100}}}}}}
     result["steps"]["window_pair_counts"] = call("POST", f"/{INDEX}/_search", agg)[1]
 
+    debug_query = {"size": 0, "aggs": monitor["inputs"][0]["search"]["query"]["aggs"]}
+    result["steps"]["agg_debug"] = dict(zip(("status", "body"),
+        call("POST", f"/{INDEX}/_search", debug_query)))
     if monitor_id:
         s, b = call("POST",
                     f"/_plugins/_alerting/monitors/{monitor_id}/_execute?dryrun=false",
