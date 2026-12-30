@@ -18,7 +18,9 @@ for i in range(2):
     lines.append(json.dumps({"@timestamp":it.iso(now),"user_name":control,"source_ip":"192.0.2.61","event_auth_result":"failure","service":"ssh","scenario":"ingest_control","sample_id":f"{run_id}-c{i}"}))
 lines.append("this is not json {{{")
 with open(log_path,"w") as f: f.write("\n".join(lines)+"\n")
+open("results/parsers.conf","w").write("[PARSER]\n    Name json\n    Format json\n    Time_Key @timestamp\n    Time_Format %Y-%m-%dT%H:%M:%SZ\n")
 conf=f"""[SERVICE]
+    Parsers_File /results/parsers.conf
     Flush 1
     Log_Level info
 [INPUT]
