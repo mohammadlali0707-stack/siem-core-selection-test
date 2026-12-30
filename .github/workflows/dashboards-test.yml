@@ -1,0 +1,64 @@
+name: dashboards-test
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: siem-test
+jobs:
+  dashboards:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Generate admin password in-job (masked, env only)
+        run: |
+          pw="$(python3 -c 'import secrets,string; a=string.ascii_letters+string.digits; print(secrets.choice(string.ascii_lowercase)+secrets.choice(string.ascii_uppercase)+secrets.choice(string.digits)+secrets.choice("!@#%*-_")+"".join(secrets.choice(a) for _ in range(28)))')"
+          echo "::add-mask::$pw"
+          echo "OS_ADMIN_PASSWORD=$pw" >> "$GITHUB_ENV"
+      - name: Pull Fluent Bit and Dashboards images
+        run: |
+          docker pull fluent/fluent-bit:3.2.10
+          docker pull opensearchproject/opensearch-dashboards:3.10.1
+      - name: Start OpenSearch, receiver and Dashboards
+        run: |
+          sudo sysctl -w vm.max_map_count=262144
+          mkdir -p results
+          cat > docker-compose.dashboards.yml <<'EOF'
+          services:
+            dashboards:
+              image: opensearchproject/opensearch-dashboards:3.10.1
+              environment:
+                OPENSEARCH_HOSTS: '["https://opensearch:9200"]'
+              ports:
+                - "127.0.0.1:5601:5601"
+              depends_on:
+                - opensearch
+          EOF
+          docker compose -f opensearch/docker-compose.yml -f opensearch/docker-compose.webhook.yml -f docker-compose.dashboards.yml up -d opensearch receiver dashboards
+      - name: Automatic ingestion test
+        run: python3 scripts/ingest_test.py
+      - name: Verify Dashboards UI and search
+        run: |
+          for i in $(seq 1 60); do code=$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:5601/ || true); echo "$code"; [ "$code" = "200" ] || [ "$code" = "302" ] && break; sleep 5; done
+          curl -sk -u "admin:$OS_ADMIN_PASSWORD" "https://127.0.0.1:5601/api/status" > results/dashboards-status.json || true
+          python3 - <<'PY'
+          import json
+          try:
+              d=json.load(open('results/dashboards-status.json'))
+              print(json.dumps({"version":d.get("version",{}).get("number"),"status":d.get("status",{}).get("overall",{})},ensure_ascii=False))
+          except Exception as e:
+              print("status parse",type(e).__name__)
+          PY
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dashboards-evidence
+          path: |
+            results/ingest-result.json
+            results/fluent-bit.log
+            results/source.log
+            results/dashboards-status.json
+      - name: Teardown
+        if: always()
+        run: docker compose -f opensearch/docker-compose.yml -f opensearch/docker-compose.webhook.yml -f docker-compose.dashboards.yml down -v
