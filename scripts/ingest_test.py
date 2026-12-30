@@ -42,6 +42,8 @@ conf=f"""[SERVICE]
     Suppress_Type_Name On
 """
 open("results/fluent-bit.conf","w").write(conf)
+proc=subprocess.Popen(["docker","run","--rm","--network","host","-v",os.path.abspath("results")+":/results","fluent/fluent-bit:3.2.10","/fluent-bit/bin/fluent-bit","-c","/results/fluent-bit.conf"],stdout=open("results/fluent-bit.log","w"),stderr=subprocess.STDOUT)
+time.sleep(5)
 t0=time.time()
 time.sleep(3)
 import socket
@@ -49,7 +51,6 @@ sock=socket.create_connection(("127.0.0.1",5514))
 for l in lines: sock.sendall((l+"\n").encode())
 sock.close()
 with open(log_path,"w") as f: f.write("\n".join(lines)+"\n")
-proc=subprocess.Popen(["docker","run","--rm","--network","host","-v",os.path.abspath("results")+":/results","fluent/fluent-bit:3.2.10","/fluent-bit/bin/fluent-bit","-c","/results/fluent-bit.conf"],stdout=open("results/fluent-bit.log","w"),stderr=subprocess.STDOUT)
 received=0
 for _ in range(60):
     time.sleep(2)
