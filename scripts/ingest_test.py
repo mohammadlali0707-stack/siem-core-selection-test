@@ -27,7 +27,6 @@ conf=f"""[SERVICE]
     Name tcp
     Listen 127.0.0.1
     Port 5514
-    Parser json
     Format json
 [OUTPUT]
     Name opensearch
