@@ -55,7 +55,7 @@ with open(log_path,"w") as f: f.write("\n".join(lines)+"\n")
 received=0
 for _ in range(60):
     time.sleep(2)
-    s,b=it.call("POST",f"/{it.INDEX}/_count",{"query":{"term":{"scenario.keyword":"ingest_demo"}}})
+    s,b=it.call("POST",f"/{it.INDEX}/_count",{"query":{"term":{"scenario":"ingest_demo"}}})
     received=b.get("count",0)
     if received>=6: break
 ingest_seconds=round(time.time()-t0,1)
