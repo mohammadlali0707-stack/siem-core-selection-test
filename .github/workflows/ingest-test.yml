@@ -15,12 +15,8 @@ jobs:
           pw="$(python3 -c 'import secrets,string; a=string.ascii_letters+string.digits; print(secrets.choice(string.ascii_lowercase)+secrets.choice(string.ascii_uppercase)+secrets.choice(string.digits)+secrets.choice("!@#%*-_")+"".join(secrets.choice(a) for _ in range(28)))')"
           echo "::add-mask::$pw"
           echo "OS_ADMIN_PASSWORD=$pw" >> "$GITHUB_ENV"
-      - name: Install Fluent Bit
-        run: |
-          curl -fsSL https://packages.fluentbit.io/fluentbit.key | sudo gpg --dearmor -o /usr/share/keyrings/fluentbit-keyring.gpg
-          echo "deb [signed-by=/usr/share/keyrings/fluentbit-keyring.gpg] https://packages.fluentbit.io/ubuntu/noble noble main" | sudo tee /etc/apt/sources.list.d/fluent-bit.list
-          sudo apt-get update -qq && sudo apt-get install -y -qq fluent-bit
-          fluent-bit --version
+      - name: Pull Fluent Bit image
+        run: docker pull fluent/fluent-bit:3.2.10
       - name: Start OpenSearch and receiver
         run: |
           sudo sysctl -w vm.max_map_count=262144

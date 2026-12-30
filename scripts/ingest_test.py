@@ -23,10 +23,10 @@ conf=f"""[SERVICE]
     Log_Level info
 [INPUT]
     Name tail
-    Path {log_path}
+    Path /results/source.log
     Parser json
     Skip_Long_Lines On
-    DB {os.path.abspath('results/flb.db')}
+    DB /results/flb.db
 [OUTPUT]
     Name opensearch
     Match *
@@ -41,7 +41,7 @@ conf=f"""[SERVICE]
 """
 open("results/fluent-bit.conf","w").write(conf)
 t0=time.time()
-proc=subprocess.Popen(["fluent-bit","-c","results/fluent-bit.conf"],stdout=open("results/fluent-bit.log","w"),stderr=subprocess.STDOUT)
+proc=subprocess.Popen(["docker","run","--rm","--network","host","-v",os.path.abspath("results")+":/results","fluent/fluent-bit:3.2.10","/fluent-bit/bin/fluent-bit","-c","/results/fluent-bit.conf"],stdout=open("results/fluent-bit.log","w"),stderr=subprocess.STDOUT)
 received=0
 for _ in range(60):
     time.sleep(2)
