@@ -18,7 +18,7 @@ jobs:
       - name: Pull Fluent Bit and Dashboards images
         run: |
           docker pull fluent/fluent-bit:3.2.10
-          docker pull opensearchproject/opensearch-dashboards:3.10.1
+          docker pull opensearchproject/opensearch-dashboards:3.10.0
       - name: Start OpenSearch, receiver and Dashboards
         run: |
           sudo sysctl -w vm.max_map_count=262144
@@ -26,7 +26,7 @@ jobs:
           cat > docker-compose.dashboards.yml <<'EOF'
           services:
             dashboards:
-              image: opensearchproject/opensearch-dashboards:3.10.1
+              image: opensearchproject/opensearch-dashboards:3.10.0
               environment:
                 OPENSEARCH_HOSTS: '["https://opensearch:9200"]'
               ports:
