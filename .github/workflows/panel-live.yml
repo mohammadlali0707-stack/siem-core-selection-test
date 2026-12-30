@@ -1,6 +1,10 @@
 name: panel-live
 on:
   workflow_dispatch:
+    inputs:
+      panel_password_sha256:
+        required: true
+        type: string
 permissions:
   contents: read
 concurrency: siem-test
@@ -23,9 +27,9 @@ jobs:
         run: python3 scripts/integrated_test.py
       - name: Start panel connected to live OpenSearch and tunnel
         run: |
-          PANEL_PORT=8766 nohup python3 scripts/panel_server.py > panel.log 2>&1 &
-          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8766/api/alerts && break; sleep 2; done
-          curl -s http://127.0.0.1:8766/api/alerts > results/panel-live-alerts.json
+          PANEL_USER=mohammad PANEL_PASSWORD_SHA256=${{ inputs.panel_password_sha256 }} PANEL_PORT=8766 nohup python3 scripts/panel_server.py > panel.log 2>&1 &
+          for i in $(seq 1 30); do curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8766/api/alerts | grep -q 401 && break; sleep 2; done
+          curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8766/ > results/panel-unauth-status.txt
           wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -O cloudflared
           chmod +x cloudflared
           nohup ./cloudflared tunnel --url http://127.0.0.1:8766 > tunnel.log 2>&1 &
