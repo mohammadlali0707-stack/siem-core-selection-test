@@ -122,11 +122,7 @@ def main():
                 "name": "loopback-webhook-action",
                 "destination_id": channel_id,
                 "subject_template": {"source": "threshold-brute-force"},
-                "message_template": {"source":
-                    "{{#ctx.newAlerts}}bucket_keys={{bucket_keys}} {{/ctx.newAlerts}}"
-                    "buckets={{#ctx.results.0.aggregations.by_user_ip.buckets}}"
-                    "{{key.user_name}},{{key.source_ip}}={{doc_count}};"
-                    "{{/ctx.results.0.aggregations.by_user_ip.buckets}}"},
+                "message_template": {"source": "{{#ctx.newAlerts}}bucket_keys={{bucket_keys}} alert={{.}}{{/ctx.newAlerts}}"},
                 "throttle_enabled": False}]}}]}
     result["monitor_definition"] = monitor
     s, b = call("POST", "/_plugins/_alerting/monitors", monitor, timeout=120)
