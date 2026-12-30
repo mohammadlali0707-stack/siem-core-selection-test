@@ -28,7 +28,11 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ingest-evidence
-          path: results/
+          path: |
+            results/ingest-result.json
+            results/fluent-bit.log
+            results/source.log
+            results/integrated-result.json
       - name: Teardown
         if: always()
         run: docker compose -f opensearch/docker-compose.yml -f opensearch/docker-compose.webhook.yml down -v
