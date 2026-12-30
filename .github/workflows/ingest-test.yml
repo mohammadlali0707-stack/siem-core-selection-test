@@ -1,0 +1,38 @@
+name: ingest-test
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: siem-test
+jobs:
+  ingest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Generate admin password in-job (masked, env only)
+        run: |
+          pw="$(python3 -c 'import secrets,string; a=string.ascii_letters+string.digits; print(secrets.choice(string.ascii_lowercase)+secrets.choice(string.ascii_uppercase)+secrets.choice(string.digits)+secrets.choice("!@#%*-_")+"".join(secrets.choice(a) for _ in range(28)))')"
+          echo "::add-mask::$pw"
+          echo "OS_ADMIN_PASSWORD=$pw" >> "$GITHUB_ENV"
+      - name: Install Fluent Bit
+        run: |
+          curl -fsSL https://packages.fluentbit.io/fluentbit.key | sudo gpg --dearmor -o /usr/share/keyrings/fluentbit-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/fluentbit-keyring.gpg] https://packages.fluentbit.io/ubuntu/noble noble main" | sudo tee /etc/apt/sources.list.d/fluent-bit.list
+          sudo apt-get update -qq && sudo apt-get install -y -qq fluent-bit
+          fluent-bit --version
+      - name: Start OpenSearch and receiver
+        run: |
+          sudo sysctl -w vm.max_map_count=262144
+          mkdir -p results && docker compose -f opensearch/docker-compose.yml -f opensearch/docker-compose.webhook.yml up -d opensearch receiver
+      - name: Automatic ingestion test
+        run: python3 scripts/ingest_test.py
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ingest-evidence
+          path: results/
+      - name: Teardown
+        if: always()
+        run: docker compose -f opensearch/docker-compose.yml -f opensearch/docker-compose.webhook.yml down -v
