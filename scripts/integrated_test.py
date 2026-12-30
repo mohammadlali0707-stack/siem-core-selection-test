@@ -107,6 +107,7 @@ IPONLY = [{"source_ip": {"terms": {"field": "source_ip"}}}]
 def main():
     result = {"test": "opensearch-integrated-siem-sample", "index": INDEX,
               "expected_event_count": 47, "steps": {}}
+    result["steps"]["health"] = wait_health()
     call("DELETE", f"/{INDEX}")
     s, b = call("PUT", f"/{INDEX}", {"mappings": {"properties": {
         "@timestamp": {"type": "date"}, "user_name": {"type": "keyword"},
@@ -165,7 +166,7 @@ def main():
     for e in events:
         lines.append(json.dumps({"index": {"_index": INDEX}}))
         lines.append(json.dumps(e))
-    s, b = call("POST", "/_bulk?refresh=true", raw="\n".join(lines) + "\n")
+    s, b = call("POST", "/_bulk?refresh=true", "\n".join(lines) + "\n", ndjson=True)
     result["steps"]["ingest"] = {"status": s, "errors": b.get("errors")}
     s, b = call("GET", f"/{INDEX}/_count")
     result["steps"]["index_count"] = b
