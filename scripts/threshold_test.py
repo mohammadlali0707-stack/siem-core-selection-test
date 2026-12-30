@@ -85,13 +85,13 @@ def main():
                 {"range": {"@timestamp": {
                     "gte": "{{period_end}}||-6m", "lte": "{{period_end}}",
                     "format": "epoch_millis"}}}]}},
-            "aggregations": {"by_user": {
-                "terms": {"field": "user_name", "size": 100},
-                "aggregations": {"by_ip": {
-                    "terms": {"field": "source_ip", "size": 100}}}}}}}}],
+            "aggs": {"by_user_ip": {
+                "composite": {"size": 100, "sources": [
+                    {"user_name": {"terms": {"field": "user_name"}}},
+                    {"source_ip": {"terms": {"field": "source_ip"}}}]}}}}}}],
         "triggers": [{"bucket_level_trigger": {
             "name": "brute-force-threshold", "severity": "2",
-            "condition": {"parent_bucket_path": "by_user>by_ip",
+            "condition": {"parent_bucket_path": "by_user_ip",
                           "buckets_path": {"count_var": "_count"},
                           "script": {"source": "params.count_var >= 5",
                                      "lang": "painless"}},
