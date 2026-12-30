@@ -7,6 +7,7 @@ correlation rule. Synthetic data only; password only from env.
 """
 import base64, json, os, ssl, time, urllib.request, urllib.error
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 BASE = "https://127.0.0.1:9200"
 CTX = ssl._create_unverified_context()  # ephemeral local test container only
