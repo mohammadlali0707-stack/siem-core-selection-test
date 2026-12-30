@@ -39,15 +39,15 @@ jobs:
         run: python3 scripts/ingest_test.py
       - name: Verify Dashboards UI and search
         run: |
-          for i in $(seq 1 60); do code=$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:5601/ || true); echo "$code"; [ "$code" = "200" ] || [ "$code" = "302" ] && break; sleep 5; done
-          curl -sk -u "admin:$OS_ADMIN_PASSWORD" "https://127.0.0.1:5601/api/status" > results/dashboards-status.json || true
+          ok=0
+          for i in $(seq 1 60); do code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5601/ || true); echo "$code"; if [ "$code" = "200" ] || [ "$code" = "302" ]; then ok=1; break; fi; sleep 5; done
+          [ "$ok" = "1" ] || { docker compose -f opensearch/docker-compose.yml -f opensearch/docker-compose.webhook.yml -f docker-compose.dashboards.yml logs dashboards | tail -50; exit 1; }
+          curl -s -u "admin:$OS_ADMIN_PASSWORD" "http://127.0.0.1:5601/api/status" > results/dashboards-status.json
           python3 - <<'PY'
           import json
-          try:
-              d=json.load(open('results/dashboards-status.json'))
-              print(json.dumps({"version":d.get("version",{}).get("number"),"status":d.get("status",{}).get("overall",{})},ensure_ascii=False))
-          except Exception as e:
-              print("status parse",type(e).__name__)
+          d=json.load(open('results/dashboards-status.json'))
+          print(json.dumps({"version":d.get("version",{}).get("number"),"status":d.get("status",{}).get("overall",{})},ensure_ascii=False))
+          assert d.get("version",{}).get("number")
           PY
       - name: Upload evidence
         if: always()
