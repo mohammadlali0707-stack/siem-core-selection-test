@@ -24,11 +24,11 @@ conf=f"""[SERVICE]
     Flush 1
     Log_Level info
 [INPUT]
-    Name tail
-    Path /results/source.log
+    Name syslog
+    Listen 127.0.0.1
+    Port 5514
+    Mode udp
     Parser json
-    Skip_Long_Lines On
-    DB /results/flb.db
 [OUTPUT]
     Name opensearch
     Match *
@@ -44,7 +44,10 @@ conf=f"""[SERVICE]
 open("results/fluent-bit.conf","w").write(conf)
 t0=time.time()
 time.sleep(3)
-with open(log_path,"a") as f: f.write("\n".join(lines)+"\n")
+import socket
+sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+for l in lines: sock.sendto(l.encode(),("127.0.0.1",5514))
+with open(log_path,"w") as f: f.write("\n".join(lines)+"\n")
 proc=subprocess.Popen(["docker","run","--rm","--network","host","-v",os.path.abspath("results")+":/results","fluent/fluent-bit:3.2.10","/fluent-bit/bin/fluent-bit","-c","/results/fluent-bit.conf"],stdout=open("results/fluent-bit.log","w"),stderr=subprocess.STDOUT)
 received=0
 for _ in range(60):
