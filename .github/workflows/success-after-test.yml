@@ -1,0 +1,47 @@
+name: success-after-test
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: siem-test
+jobs:
+  threshold:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Resource gate
+        run: |
+          nproc; free -h; df -h /; docker --version; sysctl vm.max_map_count
+          cpu=$(nproc); ram_gb=$(free -g | awk '/^Mem:/{print $2}')
+          free_gb=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+          echo "cpu=$cpu ram_gb=$ram_gb free_disk_gb=$free_gb"
+          [ "$cpu" -ge 4 ] && [ "$ram_gb" -ge 8 ] && [ "$free_gb" -ge 20 ] || {
+            echo "insufficient resources, stopping"; exit 1; }
+      - name: Generate admin password in-job (masked, env only)
+        run: |
+          pw="$(python3 -c 'import secrets,string; a=string.ascii_letters+string.digits; print(secrets.choice(string.ascii_lowercase)+secrets.choice(string.ascii_uppercase)+secrets.choice(string.digits)+secrets.choice("!@#%*-_")+"".join(secrets.choice(a) for _ in range(28)))')"
+          echo "::add-mask::$pw"
+          echo "OS_ADMIN_PASSWORD=$pw" >> "$GITHUB_ENV"
+      - name: Start OpenSearch 3.10.1 (digest-pinned)
+        run: |
+          sudo sysctl -w vm.max_map_count=262144
+          docker compose -f opensearch/docker-compose.yml up -d opensearch
+      - name: Run threshold test
+        run: python3 scripts/success_after_test.py
+      - name: Resource usage
+        if: always()
+        run: |
+          docker stats --no-stream || true
+          docker compose -f opensearch/docker-compose.yml ps
+          df -h /
+      - name: Upload result artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: success-after-result
+          path: results/
+          if-no-files-found: warn
+      - name: Teardown
+        if: always()
+        run: docker compose -f opensearch/docker-compose.yml down -v
