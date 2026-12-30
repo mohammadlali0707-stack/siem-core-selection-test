@@ -32,6 +32,10 @@ jobs:
           for i in $(seq 1 30); do grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' tunnel.log && break; sleep 2; done
           grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' tunnel.log | head -1 > results/panel-url.txt
           cat results/panel-url.txt
+          nohup ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -R 80:127.0.0.1:8766 nokey@localhost.run > tunnel2.log 2>&1 &
+          for i in $(seq 1 30); do grep -o 'https://[a-z0-9.-]*\.lhr\.life' tunnel2.log && break; sleep 2; done
+          grep -o 'https://[a-z0-9.-]*\.lhr\.life' tunnel2.log | head -1 > results/panel-url2.txt
+          cat results/panel-url2.txt
       - name: Upload panel URL artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
