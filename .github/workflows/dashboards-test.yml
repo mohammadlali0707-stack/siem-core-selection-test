@@ -51,7 +51,6 @@ jobs:
           PY
           curl -s -u "admin:$OS_ADMIN_PASSWORD" -H 'osd-xsrf: true' "http://127.0.0.1:5601/api/saved_objects/_find?type=index-pattern" > results/dashboards-search.json || true
           echo dashboards-api-checked
-          PY
       - name: Upload evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
