@@ -77,13 +77,13 @@ def main():
     monitor = {
         "name": "threshold-brute-force-monitor", "type": "monitor",
         "monitor_type": "bucket_level_monitor", "enabled": True,
-        "schedule": {"period": {"interval": 60, "unit": "MINUTES"}},
+        "schedule": {"period": {"interval": 1, "unit": "MINUTES"}},
         "inputs": [{"search": {"indices": [INDEX], "query": {
             "size": 0,
             "query": {"bool": {"filter": [
                 {"term": {"event_auth_result": "failure"}},
                 {"range": {"@timestamp": {
-                    "gte": "{{period_end}}||-5m", "lte": "{{period_end}}",
+                    "gte": "{{period_end}}||-6m", "lte": "{{period_end}}",
                     "format": "epoch_millis"}}}]}},
             "aggregations": {"by_user": {
                 "terms": {"field": "user_name", "size": 100},
@@ -143,7 +143,7 @@ def main():
         result["steps"]["execute_monitor"] = {"status": s, "body": b}
         time.sleep(10)
         result["steps"]["alerts"] = call(
-            "GET", f"/_plugins/_alerting/monitors/{monitor_id}/_alerts")[1]
+            "GET", f"/_plugins/_alerting/monitors/alerts?monitorId={monitor_id}&size=100")[1]
     os.makedirs("results", exist_ok=True)
     with open("results/threshold-result.json", "w") as f:
         json.dump(result, f, ensure_ascii=False, indent=2)
