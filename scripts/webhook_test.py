@@ -121,9 +121,8 @@ def main():
                 "destination_id": channel_id,
                 "subject_template": {"source": "threshold-brute-force"},
                 "message_template": {"source":
-                    "user={{ctx.alert.agg_alert_content.bucket.key.user_name}} "
-                    "ip={{ctx.alert.agg_alert_content.bucket.key.source_ip}} "
-                    "count={{ctx.alert.agg_alert_content.bucket.doc_count}}"},
+                    "{{#ctx.newAlerts}}bucket_keys={{bucket_keys}} "
+                    "count={{agg_alert_content.bucket.doc_count}}{{/ctx.newAlerts}}"},
                 "throttle_enabled": False}]}}]}
     result["monitor_definition"] = monitor
     s, b = call("POST", "/_plugins/_alerting/monitors", monitor, timeout=120)
