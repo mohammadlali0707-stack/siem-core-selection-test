@@ -47,8 +47,10 @@ t0=time.time()
 time.sleep(3)
 import socket
 sock=socket.create_connection(("127.0.0.1",5514))
-for l in lines: sock.sendall((l+"\n").encode())
+for l in lines[:-1]: sock.sendall((l+"\n").encode())
 sock.close()
+time.sleep(2)
+sock=socket.create_connection(("127.0.0.1",5514)); sock.sendall((lines[-1]+"\n").encode()); sock.close()
 with open(log_path,"w") as f: f.write("\n".join(lines)+"\n")
 received=0
 for _ in range(60):
