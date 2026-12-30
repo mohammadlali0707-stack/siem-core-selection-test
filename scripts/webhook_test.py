@@ -115,7 +115,7 @@ def main():
         "triggers": [{"bucket_level_trigger": {
             "name": "brute-force-threshold", "severity": "2",
             "condition": {"parent_bucket_path": "by_user_ip",
-                          "buckets_path": {"count_var": "_count"},
+                          "buckets_path": {"count_var": "failure_count"},
                           "script": {"source": "params.count_var >= 5",
                                      "lang": "painless"}},
             "actions": [{
@@ -124,7 +124,7 @@ def main():
                 "subject_template": {"source": "threshold-brute-force"},
                 "message_template": {"source":
                     "{{#ctx.newAlerts}}bucket_keys={{bucket_keys}} "
-                    "count={{failure_count.value}}{{/ctx.newAlerts}}"},
+                    "count={{failure_count.value}} count_var={{count_var}}{{/ctx.newAlerts}}"},
                 "throttle_enabled": False}]}}]}
     result["monitor_definition"] = monitor
     s, b = call("POST", "/_plugins/_alerting/monitors", monitor, timeout=120)
