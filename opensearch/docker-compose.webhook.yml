@@ -1,0 +1,10 @@
+services:
+  receiver:
+    image: python:3.12-slim
+    network_mode: "service:opensearch"
+    volumes:
+      - ../results:/receiver
+      - ../scripts:/scripts:ro
+    command: ["python3", "/scripts/webhook_receiver.py"]
+    depends_on:
+      - opensearch
