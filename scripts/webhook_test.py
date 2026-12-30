@@ -74,7 +74,7 @@ def main():
         "service": {"type": "keyword"}, "scenario": {"type": "keyword"}}}})
     result["steps"]["create_index"] = {"status": s, "body": b}
 
-    s, b = call("POST", "/_plugins/_notifications/channels", {"config": {
+    s, b = call("POST", "/_plugins/_notifications/configs", {"config": {
         "name": "loopback-webhook", "description": "isolated loopback receiver",
         "config_type": "webhook", "is_enabled": True,
         "webhook": {"url": "http://127.0.0.1:8765/hook"}}}, timeout=120)
@@ -84,7 +84,17 @@ def main():
     if channel_id:
         result["steps"]["channel_readback"] = dict(zip(
             ("status", "body"),
-            call("GET", f"/_plugins/_notifications/channels/{channel_id}")))
+            call("GET", f"/_plugins/_notifications/configs/{channel_id}")))
+    result["steps"]["test_send"] = dict(zip(("status", "body"), call(
+        "POST", f"/_plugins/_notifications/feature/test/{channel_id}", {}, timeout=120))) if channel_id else None
+    time.sleep(5)
+    try:
+        with open("results/deliveries.jsonl") as fh:
+            test_deliveries = [json.loads(x) for x in fh if x.strip()]
+    except FileNotFoundError:
+        test_deliveries = []
+    result["steps"]["test_deliveries"] = test_deliveries
+    delivery_offset = len(test_deliveries)
     monitor = {
         "name": "threshold-brute-force-monitor", "type": "monitor",
         "monitor_type": "bucket_level_monitor", "enabled": True,
@@ -169,7 +179,8 @@ def main():
             deliveries = [json.loads(line) for line in fh if line.strip()]
     except FileNotFoundError:
         deliveries = []
-    result["steps"]["deliveries"] = deliveries
+    result["steps"]["deliveries"] = deliveries[delivery_offset:]
+    result["valid"] = bool(channel_id and monitor_id)
     os.makedirs("results", exist_ok=True)
     with open("results/webhook-result.json", "w") as f:
         json.dump(result, f, ensure_ascii=False, indent=2)
