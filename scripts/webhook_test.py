@@ -109,7 +109,9 @@ def main():
             "aggs": {"by_user_ip": {
                 "composite": {"size": 100, "sources": [
                     {"user_name": {"terms": {"field": "user_name"}}},
-                    {"source_ip": {"terms": {"field": "source_ip"}}}]}}}}}}],
+                    {"source_ip": {"terms": {"field": "source_ip"}}}]},
+                "aggs": {"failure_count": {
+                    "value_count": {"field": "user_name"}}}}}}}}],
         "triggers": [{"bucket_level_trigger": {
             "name": "brute-force-threshold", "severity": "2",
             "condition": {"parent_bucket_path": "by_user_ip",
@@ -122,7 +124,7 @@ def main():
                 "subject_template": {"source": "threshold-brute-force"},
                 "message_template": {"source":
                     "{{#ctx.newAlerts}}bucket_keys={{bucket_keys}} "
-                    "count={{agg_alert_content.bucket.doc_count}}{{/ctx.newAlerts}}"},
+                    "count={{failure_count.value}}{{/ctx.newAlerts}}"},
                 "throttle_enabled": False}]}}]}
     result["monitor_definition"] = monitor
     s, b = call("POST", "/_plugins/_alerting/monitors", monitor, timeout=120)
