@@ -13,24 +13,20 @@ PRIORITY = {"success-after-failures": ("موفقیت پس از شکست‌ها",
 UI = Path(__file__).with_name("panel_ui.html").read_text(encoding="utf-8")
 
 def fetch_alerts():
-    body = json.dumps({"size": 100, "sort": [{"start_time": "desc"}],
-                       "query": {"match_all": {}}}).encode()
     req = urllib.request.Request(
-        OS_BASE + "/.opensearch-alerting-alerts*/_search", data=body,
-        headers={"Authorization": AUTH, "Content-Type": "application/json"},
-        method="POST")
+        OS_BASE + "/_plugins/_alerting/monitors/alerts?size=100",
+        headers={"Authorization": AUTH}, method="GET")
     with urllib.request.urlopen(req, context=CTX, timeout=30) as r:
         data = json.loads(r.read().decode())
     alerts = []
-    for hit in data.get("hits", {}).get("hits", []):
-        s = hit.get("_source", {})
-        name = s.get("monitor_name", "")
+    for a in data.get("alerts", []):
+        name = a.get("monitor_name", "")
         label, priority, rank = PRIORITY.get(name, (name, "متوسط", 2))
-        alerts.append({"id": hit.get("_id"), "type": label, "monitor": name,
+        alerts.append({"id": a.get("id"), "type": label, "monitor": name,
                        "priority": priority, "rank": rank,
-                       "start_time": s.get("start_time"),
-                       "bucket_keys": s.get("agg_alert_content", {}).get("bucket_keys"),
-                       "state": s.get("state")})
+                       "start_time": a.get("start_time"),
+                       "bucket_keys": a.get("agg_alert_content", {}).get("bucket_keys"),
+                       "state": a.get("state")})
     alerts.sort(key=lambda a: (a["rank"], -(a["start_time"] or 0)))
     return alerts
 
