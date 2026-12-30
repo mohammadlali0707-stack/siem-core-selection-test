@@ -48,21 +48,8 @@ jobs:
       - name: Inject live demo event after observation window
         run: |
           sleep 180
-          python3 - <<'PYEOF'
-          import base64,json,os,ssl,urllib.request
-          from datetime import datetime,timezone,timedelta
-          pw=os.environ["OS_ADMIN_PASSWORD"]
-          auth="Basic "+base64.b64encode(f"admin:{pw}".encode()).decode()
-          ctx=ssl._create_unverified_context()
-          now=datetime.now(timezone.utc)
-          lines=[]
-          for i in range(6):
-              ts=(now-timedelta(seconds=30-i*3)).strftime('%Y-%m-%dT%H:%M:%SZ')
-              lines.append(json.dumps({"@timestamp":ts,"event_type":"login_failure","user":"demo_043239","source_ip":"192.0.2.99"}))
-          req=urllib.request.Request("https://127.0.0.1:9200/siem-events/_bulk",data=("\n".join('{"index":{}}'+"\n"+l for l in lines)+"\n").encode(),headers={"Authorization":auth,"Content-Type":"application/x-ndjson"},method="POST")
-          print(urllib.request.urlopen(req,context=ctx).status)
-          PYEOF
-          sleep 90
+          python3 scripts/inject_demo.py
+          sleep 10
       - name: Keep panel online
         run: sleep 2400
       - name: Teardown
