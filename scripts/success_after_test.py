@@ -89,16 +89,16 @@ def main():
                 "composite": {"size": 100, "sources": [
                     {"user_name": {"terms": {"field": "user_name"}}},
                     {"source_ip": {"terms": {"field": "source_ip"}}}]},
-                "aggs": {"sequence_match": {"scripted_metric": {
-                    "init_script": "state.failures = []; state.successes = [];",
-                    "map_script": "long t = doc['@timestamp'].value.toInstant().toEpochMilli(); if (doc['event_auth_result'].value == 'failure') { state.failures.add(t); } else if (doc['event_auth_result'].value == 'success') { state.successes.add(t); }",
-                    "combine_script": "return state;",
-                    "reduce_script": "def failures = []; def successes = []; for (def st : states) { failures.addAll(st.failures); successes.addAll(st.successes); } Collections.sort(failures); Collections.sort(successes); int result = 0; for (def succ : successes) { int cnt = 0; long fifth = 0; for (def f : failures) { if (f < succ) { cnt++; if (cnt == 5) { fifth = f; } } } if (cnt >= 5 && succ - fifth <= 600000) { result = 1; } } return result;"}}}}}}}}],
+                "aggs": {
+                    "failures": {"filter": {"term": {"event_auth_result": "failure"}},
+                                 "aggs": {"last_time": {"max": {"field": "@timestamp"}}}},
+                    "successes": {"filter": {"term": {"event_auth_result": "success"}},
+                                  "aggs": {"first_time": {"min": {"field": "@timestamp"}}}}}}}}}}],
         "triggers": [{"bucket_level_trigger": {
             "name": "success-after-failures", "severity": "2",
             "condition": {"parent_bucket_path": "by_user_ip",
-                          "buckets_path": {"seq_var": "sequence_match"},
-                          "script": {"source": "params.seq_var >= 1",
+                          "buckets_path": {"fail_var": "failures>_count", "succ_var": "successes>_count", "last_fail": "failures>last_time", "first_succ": "successes>first_time"},
+                          "script": {"source": "params.fail_var >= 5 && params.succ_var >= 1 && params.first_succ > params.last_fail && params.first_succ - params.last_fail <= 600000",
                                      "lang": "painless"}},
             "actions": []}}]}
     result["monitor_definition"] = monitor
